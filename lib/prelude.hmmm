@@ -1,11 +1,10 @@
+-- HMMM PRELUDE ---------------------------------------------------------------
 -- library functions available to every program
--- it is checked and run before anything else, with the builtins in scope
--- it may only contain definitions
-
+-------------------------------------------------------------------------------
 
 -- booleans
 
-let not (b: bool) = if b then false else true
+let not (b: Bool) = if b then false else true
 
 
 
@@ -79,7 +78,7 @@ let drop (n, xs) =
 
 -- building lists
 
-let range (lo: int, hi: int): [int] =
+let range (lo: Int, hi: Int): [Int] =
     if lo > hi then
         []
     else

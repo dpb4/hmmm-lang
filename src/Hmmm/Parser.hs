@@ -96,8 +96,9 @@ opTable =
         ]
     , -- application with the lowest precedence, like haskell's $: f . g x = f (g x)
       -- it is only syntax, so it desugars to an ordinary application
-      [ Infix (EApp <$ (continued *> reservedOp ".")) AssocRight
-      ]
+
+        [ Infix (EApp <$ (continued *> reservedOp ".")) AssocRight
+        ]
     ]
 
 -- | operators bind looser than application: f x + 1 = (f x) + 1
@@ -194,11 +195,11 @@ parseTypeAtom =
   where
     tlist = TC . TCList
     named name = case name of
-        "int" -> return $ T CInt
-        "bool" -> return $ T CBool
-        "char" -> return $ T CChar
-        "str" -> return $ tlist (T CChar)
-        "list" -> tlist <$> parseTypeAtom
+        "Int" -> return $ T CInt
+        "Bool" -> return $ T CBool
+        "Char" -> return $ T CChar
+        "Str" -> return $ tlist (T CChar)
+        "List" -> tlist <$> parseTypeAtom
         _ -> unexpected $ "type name " ++ show name
 
 {- | a top-level let is a function definition, a value definition, or,

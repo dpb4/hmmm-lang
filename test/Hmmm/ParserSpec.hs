@@ -321,7 +321,7 @@ parserTests =
             , testCase "several parameters are the same as nested lambdas" $
                 runParse "\\(a, b) -> a + b" @?= runParse "\\a -> \\b -> a + b"
             , testCase "parameters can be annotated" $
-                "\\(x: int, y, f: int -> bool) -> f x"
+                "\\(x: Int, y, f: Int -> Bool) -> f x"
                     `parsesTo` EAbs
                         ("x" .: tInt)
                         (EAbs (b "y") (EAbs ("f" .: tInt ~> tBool) (EApp (v "f") (v "x"))))
@@ -337,83 +337,83 @@ parserTests =
         , testGroup
             "Type annotations"
             [ testCase "let with a concrete type" $
-                "let a: int = 1 in a" `parsesTo` ELet ("a" .: tInt) (int 1) (v "a")
+                "let a: Int = 1 in a" `parsesTo` ELet ("a" .: tInt) (int 1) (v "a")
             , testCase "let with a function type" $
-                "let f: bool -> str = \\x -> \"s\" in f"
+                "let f: Bool -> Str = \\x -> \"s\" in f"
                     `parsesTo` ELet ("f" .: tBool ~> tStr) (EAbs (b "x") (strLit "s")) (v "f")
             , testCase "function types are right-associative" $
-                "let f: int -> int -> int = g in f"
+                "let f: Int -> Int -> Int = g in f"
                     `parsesTo` ELet ("f" .: tInt ~> (tInt ~> tInt)) (v "g") (v "f")
             , testCase "parenthesized function argument type" $
-                "let f: (int -> int) -> int = g in f"
+                "let f: (Int -> Int) -> Int = g in f"
                     `parsesTo` ELet ("f" .: (tInt ~> tInt) ~> tInt) (v "g") (v "f")
             , testCase "no spaces around the colon" $
-                "let a:int = 1 in a" `parsesTo` ELet ("a" .: tInt) (int 1) (v "a")
+                "let a:Int = 1 in a" `parsesTo` ELet ("a" .: tInt) (int 1) (v "a")
             , testCase "annotated lambda parameter" $
-                "\\(x: int) -> x" `parsesTo` EAbs ("x" .: tInt) (v "x")
+                "\\(x: Int) -> x" `parsesTo` EAbs ("x" .: tInt) (v "x")
             , testCase "unknown type name fails" $ rejects "let a: float = 1 in a"
             , testCase "missing type fails" $ rejects "let a: = 1 in a"
-            , testCase "unparenthesized annotated lambda fails" $ rejects "\\x: int -> x"
+            , testCase "unparenthesized annotated lambda fails" $ rejects "\\x: Int -> x"
             , testCase "type names are still valid variables" $
                 "int bool" `parsesTo` EApp (v "int") (v "bool")
             , testCase "list is still a valid variable" $ "list" `parsesTo` v "list"
             ]
         , testGroup
             "List types"
-            [ testCase "[T]" $ "[int]" `annotates` tList tInt
-            , testCase "list T" $ "list int" `annotates` tList tInt
+            [ testCase "[T]" $ "[Int]" `annotates` tList tInt
+            , testCase "List T" $ "List Int" `annotates` tList tInt
             , testCase "both spellings are the same type" $ do
-                "[bool]" `annotates` tList tBool
-                "list bool" `annotates` tList tBool
-            , testCase "nested [[T]]" $ "[[str]]" `annotates` tList (tList tStr)
-            , testCase "nested list list T" $ "list list str" `annotates` tList (tList tStr)
+                "[Bool]" `annotates` tList tBool
+                "List Bool" `annotates` tList tBool
+            , testCase "nested [[T]]" $ "[[Str]]" `annotates` tList (tList tStr)
+            , testCase "nested List List T" $ "List List Str" `annotates` tList (tList tStr)
             , testCase "the spellings can be mixed" $ do
-                "list [int]" `annotates` tList (tList tInt)
-                "[list int]" `annotates` tList (tList tInt)
+                "List [Int]" `annotates` tList (tList tInt)
+                "[List Int]" `annotates` tList (tList tInt)
             , testCase "list binds tighter than ->" $
-                "list int -> bool" `annotates` tList tInt ~> tBool
+                "List Int -> Bool" `annotates` tList tInt ~> tBool
             , testCase "list of functions needs parentheses" $
-                "list (int -> bool)" `annotates` tList (tInt ~> tBool)
+                "List (Int -> Bool)" `annotates` tList (tInt ~> tBool)
             , testCase "brackets delimit a function type" $
-                "[int -> bool]" `annotates` tList (tInt ~> tBool)
+                "[Int -> Bool]" `annotates` tList (tInt ~> tBool)
             , testCase "function returning a list" $
-                "int -> [int]" `annotates` tInt ~> tList tInt
+                "Int -> [Int]" `annotates` tInt ~> tList tInt
             , testCase "list types on lambda parameters" $
-                "\\(xs: [int]) -> xs" `parsesTo` EAbs ("xs" .: tList tInt) (v "xs")
+                "\\(xs: [Int]) -> xs" `parsesTo` EAbs ("xs" .: tList tInt) (v "xs")
             , testCase "list types in a top-level function" $
-                "let f (xs: list int): [int] = xs"
+                "let f (xs: List Int): [Int] = xs"
                     `programIs` [TEFun ("f" .: tList tInt) ["xs" .: tList tInt] (v "xs")]
-            , testCase "char" $ "char" `annotates` tChar
-            , testCase "str is [char]" $ do
-                "str" `annotates` tList tChar
-                "[char]" `annotates` tList tChar
-                "list char" `annotates` tList tChar
-            , testCase "str inside other types" $ do
-                "[str]" `annotates` tList (tList tChar)
-                "str -> str" `annotates` tList tChar ~> tList tChar
-            , testCase "list without an element type fails" $ rejects "let x: list = x in x"
+            , testCase "Char" $ "Char" `annotates` tChar
+            , testCase "Str is [Char]" $ do
+                "Str" `annotates` tList tChar
+                "[Char]" `annotates` tList tChar
+                "List Char" `annotates` tList tChar
+            , testCase "Str inside other types" $ do
+                "[Str]" `annotates` tList (tList tChar)
+                "Str -> Str" `annotates` tList tChar ~> tList tChar
+            , testCase "list without an element type fails" $ rejects "let x: List = x in x"
             , testCase "empty brackets are not a type" $ rejects "let x: [] = x in x"
-            , testCase "unclosed list type fails" $ rejects "let x: [int = x in x"
-            , testCase "list type of an unknown type fails" $ rejects "let x: [float] = x in x"
+            , testCase "unclosed list type fails" $ rejects "let x: [Int = x in x"
+            , testCase "list type of an unknown type fails" $ rejects "let x: [Float] = x in x"
             ]
         , testGroup
             "Top level"
             [ testCase "example program" $
-                "let foo (a: int): int = a + 1\nlet g = 9\nfoo g"
+                "let foo (a: Int): Int = a + 1\nlet g = 9\nfoo g"
                     `programIs` [ TEFun ("foo" .: tInt) ["a" .: tInt] (EOp OAdd (v "a") (int 1))
                                 , TELet (b "g") (int 9)
                                 , TEExpr (EApp (v "foo") (v "g"))
                                 ]
             , testCase "value definition" $ "let g = 9" `programIs` [TELet (b "g") (int 9)]
             , testCase "annotated value definition" $
-                "let g: int = 9" `programIs` [TELet ("g" .: tInt) (int 9)]
+                "let g: Int = 9" `programIs` [TELet ("g" .: tInt) (int 9)]
             , testCase "function without a return type" $
                 "let f (x) = x" `programIs` [TEFun (b "f") [b "x"] (v "x")]
             , testCase "function with several parameters" $
-                "let f (x: int, y) = x"
+                "let f (x: Int, y) = x"
                     `programIs` [TEFun (b "f") ["x" .: tInt, b "y"] (v "x")]
             , testCase "function with a function return type" $
-                "let f (x: int): int -> int = \\y -> x"
+                "let f (x: Int): Int -> Int = \\y -> x"
                     `programIs` [TEFun ("f" .: tInt ~> tInt) ["x" .: tInt] (EAbs (b "y") (v "x"))]
             , testCase "a new line starts a new item" $
                 "f x\ng y"
