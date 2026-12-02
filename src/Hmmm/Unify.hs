@@ -22,7 +22,11 @@ unify (TCon t1) (TCon t2) = case (t1, t2) of
         outs <- unify (applySubst ins out1) (applySubst ins out2)
         return $ compose outs ins
     ((TCList a), (TCList b)) -> unify a b
-    (a, b) -> throwError $ "function/list mismatch " ++ show a ++ " and " ++ show b
+    ((TCPair a1 b1), (TCPair a2 b2)) -> do
+        as <- unify a1 a2
+        bs <- unify (applySubst as b1) (applySubst as b2)
+        return $ compose bs as
+    (a, b) -> throwError $ "type constructor mismatch " ++ show a ++ " and " ++ show b
 unify x y = throwError $ "misc type mismatch " ++ show x ++ " and " ++ show y
 
 bind :: TypeVar -> TypeMaybe -> Solve Subst

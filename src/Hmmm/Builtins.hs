@@ -15,7 +15,7 @@ import Hmmm.Syntax
 import Hmmm.Types
 
 {- | builtin functions;
-note that @a@ is an abritrary type variable to be generalized over to make these polymorphic
+note that @a@ and @b@ are abritrary type variables to be generalized over
 -}
 builtins :: [(Name, Polytype, Value)]
 builtins =
@@ -30,11 +30,20 @@ builtins =
     , builtin "empty?" (list a ~> bool) $ \case
         VList xs -> return $ VBool (null xs)
         v -> notAList "empty?" v
+    , builtin "pair" (a ~> b ~> pair a b) $ (\x -> (return $ VPrim "pair'" (\y -> return (VPair x y))))
+    , builtin "first" (pair a b ~> a) $ \case
+        (VPair x _) -> return x
+        v -> notAPair "first" v
+    , builtin "second" (pair a b ~> b) $ \case
+        (VPair _ y) -> return y
+        v -> notAPair "second" v
     ]
   where
     a = TVar (TV "a")
+    b = TVar (TV "b")
     bool = TLit CBool
     list = TCon . TCList
+    pair x y = TCon (TCPair x y)
     x ~> y = TCon (TCFun x y)
     infixr 5 ~>
 
@@ -44,6 +53,9 @@ builtin name t f = (name, generalize M.empty t, VPrim name f)
 
 notAList :: Name -> Value -> Eval Value
 notAList name v = throwError ("(" ++ name ++ ") requires a list (got " ++ show v ++ ")")
+
+notAPair :: Name -> Value -> Eval Value
+notAPair name v = throwError ("(" ++ name ++ ") requires a pair (got " ++ show v ++ ")")
 
 -- | the starting context for type inference
 builtinTypes :: Context

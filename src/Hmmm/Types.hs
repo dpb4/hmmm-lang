@@ -1,4 +1,4 @@
-{-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE LambdaCase #-}
 
 -- | type representations and substitutions, shared by inference and unification
 module Hmmm.Types (
@@ -18,16 +18,31 @@ module Hmmm.Types (
 import qualified Data.Map as M
 import qualified Data.Set as S
 
+-- | a primitive type
 data ConcreteType = CInt | CBool | CChar deriving (Eq)
 
+{- | type constructors to make primitive types into more interesting ones
+includes function, lists, and pairs
+-}
 data TypeConstructor t
     = TCFun t t
     | TCList t
+    | TCPair t t
     deriving (Eq)
 
+{- | types are shown with only the parentheses they need:
+@->@ is right-associative and binds loosest, so only a function on its left is parenthesized;
+the arguments of a constructor like @List@ or @Pair@ are parenthesized unless they are atoms
+eg. @(Int -> Int) -> List (List Int)@
+-}
 instance (Show t) => Show (TypeConstructor t) where
-    show (TCFun a b) = show a ++ " -> " ++ show b
-    show (TCList t) = "List " ++ show t
+    showsPrec d = \case
+        TCFun a b -> showParen (d > funPrec) $ showsPrec (funPrec + 1) a . showString " -> " . showsPrec funPrec b
+        TCList t -> showParen (d > appPrec) $ showString "List " . showsPrec (appPrec + 1) t
+        TCPair a b -> showParen (d > appPrec) $ showString "Pair " . showsPrec (appPrec + 1) a . showString " " . showsPrec (appPrec + 1) b
+      where
+        funPrec = 0
+        appPrec = 1
 
 data Type
     = T ConcreteType
@@ -35,8 +50,8 @@ data Type
     deriving (Eq)
 
 instance Show Type where
-    show (T c) = show c
-    show (TC t) = show t
+    showsPrec _ (T c) = shows c
+    showsPrec d (TC t) = showsPrec d t
 
 instance Show ConcreteType where
     show CInt = "Int"
@@ -48,21 +63,23 @@ newtype TypeVar = TV String deriving (Eq, Ord)
 instance Show TypeVar where
     show (TV n) = "t" ++ n
 
-{- | Type (aka Monotype) is one of:
-TLit ConcreteType - a known primitive type
-TVar TypeVar      - an unknown type
-TFun Type Type    - a function with signature Type -> Type
+{- | TypeMaybe (aka Monotype) is one of:
+TLit ConcreteType         - a known primitive type
+TVar TypeVar              - an unknown type
+TFun TypeMaybe TypeMaybe  - a type constructed of other types (eg. List Int)
+
+Distinguished from Type, which is a TypeMaybe but without any unknown types
 -}
 data TypeMaybe
-    = TLit ConcreteType
-    | TVar TypeVar
-    | TCon (TypeConstructor TypeMaybe)
+    = TLit ConcreteType -- a known, primitive type
+    | TVar TypeVar -- an unknown type
+    | TCon (TypeConstructor TypeMaybe) -- a more complex type
     deriving (Eq)
 
 instance Show TypeMaybe where
-    show (TLit ct) = show ct
-    show (TVar tv) = show tv
-    show (TCon t) = show t
+    showsPrec _ (TLit ct) = shows ct
+    showsPrec _ (TVar tv) = shows tv
+    showsPrec d (TCon t) = showsPrec d t
 
 -- | a Polytype is a type with 0 or more universally quantified Type variables
 data Polytype = ForAll (S.Set TypeVar) TypeMaybe
@@ -92,12 +109,21 @@ instance (Substitutable t) => Substitutable (TypeConstructor t) where
             i' = (applySubst s i)
             o' = (applySubst s o)
         TCList e -> TCList $ applySubst s e
+        TCPair a b -> TCPair a' b'
+          where
+            a' = (applySubst s a)
+            b' = (applySubst s b)
+
     freeTypeVars t = case t of
         TCFun i o -> S.union i' o'
           where
             i' = (freeTypeVars i)
             o' = (freeTypeVars o)
         TCList e -> freeTypeVars e
+        TCPair a b -> S.union a' b'
+          where
+            a' = (freeTypeVars a)
+            b' = (freeTypeVars b)
 
 instance Substitutable TypeMaybe where
     applySubst s t = case t of
@@ -142,3 +168,4 @@ typeToMaybe :: Type -> TypeMaybe
 typeToMaybe (T t) = TLit t
 typeToMaybe (TC (TCFun a b)) = TCon $ TCFun (typeToMaybe a) (typeToMaybe b)
 typeToMaybe (TC (TCList e)) = TCon $ TCList (typeToMaybe e)
+typeToMaybe (TC (TCPair a b)) = TCon $ TCPair (typeToMaybe a) (typeToMaybe b)

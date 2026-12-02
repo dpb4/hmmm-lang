@@ -9,6 +9,7 @@ module Helpers (
     strLit,
     (~>),
     list,
+    pair,
     assertLeft,
 ) where
 
@@ -39,6 +40,9 @@ infixr 5 ~>
 
 list :: TypeMaybe -> TypeMaybe
 list = TCon . TCList
+
+pair :: TypeMaybe -> TypeMaybe -> TypeMaybe
+pair a b = TCon $ TCPair a b
 
 assertLeft :: (Show b) => String -> Either a b -> Assertion
 assertLeft msg e = assertBool (msg ++ ", got " ++ either (const "Left") show e) (isLeft e)

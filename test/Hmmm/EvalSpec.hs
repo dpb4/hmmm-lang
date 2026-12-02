@@ -342,6 +342,23 @@ listTests =
                 display (H.list H.str) (VList [vstr "a", vstr ""]) @?= "[\"a\", \"\"]"
             , testCase "nested lists" $
                 display (H.list (H.list H.int)) (VList [ints [1], ints []]) @?= "[[1], []]"
+            , testCase "a pair" $
+                display (H.pair H.int H.bool) (VPair (VInt 1) (VBool True)) @?= "pair 1 True"
+            , testCase "a pair's components print using their types" $
+                display (H.pair H.str (H.list H.int)) (VPair (vstr "a") (ints [1])) @?= "pair \"a\" [1]"
+            , testCase "nested pairs are parenthesized" $
+                display (H.pair (H.pair H.int H.int) (H.pair H.char H.str)) (VPair (VPair (VInt 1) (VInt 2)) (VPair (VChar 'a') (vstr "b")))
+                    @?= "pair (pair 1 2) (pair 'a' \"b\")"
+            , testCase "function components are parenthesized" $
+                display (H.pair (H.int H.~> H.int) H.int) (VPair (VClosure M.empty "x" (v "x")) (VInt 1))
+                    @?= "pair (λx -> x) 1"
+            , testCase "components are parenthesized even when their type is unknown" $
+                display (H.pair (H.var "a") (H.var "b")) (VPair (VPair (VInt 1) (VInt 2)) (VClosure M.empty "x" (v "x")))
+                    @?= "pair (pair 1 2) (λx -> x)"
+            , testCase "builtins are not parenthesized" $
+                display (H.pair (H.var "a") H.int) (VPair (VPrim "head" return) (VInt 1)) @?= "pair <builtin head> 1"
+            , testCase "a list of pairs" $
+                display (H.list (H.pair H.int H.str)) (VList [VPair (VInt 1) (vstr "a")]) @?= "[pair 1 \"a\"]"
             , testCase "a function prints as a lambda" $
                 display (H.int H.~> H.int) (VClosure M.empty "x" (v "x")) @?= "λx -> x"
             ]

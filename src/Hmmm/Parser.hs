@@ -178,13 +178,13 @@ parseList = EList <$> brackets (sepBy parseExpr (reservedOp ","))
 parseBinding :: Parser Binding
 parseBinding = Bind <$> parseId <*> optionMaybe (reservedOp ":" *> parseType)
 
--- | function types are right-associative: int -> int -> int = int -> (int -> int)
+-- | function types are right-associative: Int -> Int -> Int = Int -> (Int -> Int)
 parseType :: Parser Type
 parseType = foldr1 (\a b -> TC (TCFun a b)) <$> sepBy1 parseTypeAtom (reservedOp "->")
 
-{- | list types can be written @[T]@ or @list T@; @str@ is a synonym for @[char]@;
-@list@ applies to a single type atom, so it binds tighter than @->@:
-@list int -> int@ = @(list int) -> int@
+{- | list types can be written @[T]@ or @List T@; @str@ is a synonym for @[Char]@;
+@List@ applies to a single type atom, so it binds tighter than @->@:
+@List Int -> Int@ = @(List Int) -> Int@
 -}
 parseTypeAtom :: Parser Type
 parseTypeAtom =
@@ -194,12 +194,14 @@ parseTypeAtom =
         <?> "type"
   where
     tlist = TC . TCList
+    tpair a b = TC (TCPair a b)
     named name = case name of
         "Int" -> return $ T CInt
         "Bool" -> return $ T CBool
         "Char" -> return $ T CChar
         "Str" -> return $ tlist (T CChar)
         "List" -> tlist <$> parseTypeAtom
+        "Pair" -> tpair <$> parseTypeAtom <*> parseTypeAtom
         _ -> unexpected $ "type name " ++ show name
 
 {- | a top-level let is a function definition, a value definition, or,

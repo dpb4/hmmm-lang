@@ -28,6 +28,7 @@ data Value
     | VChar Char
     | VClosure Env Name Expr
     | VList (List Value)
+    | VPair Value Value
     | -- | a builtin function, implemented in Haskell
       VPrim Name (Value -> Eval Value)
 
@@ -41,6 +42,7 @@ instance Eq Value where
     VChar a == VChar b = a == b
     VClosure env p body == VClosure env' p' body' = (env, p, body) == (env', p', body')
     VList a == VList b = a == b
+    VPair a b == VPair a' b' = (a, b) == (a', b')
     VPrim a _ == VPrim b _ = a == b
     _ == _ = False
 
@@ -50,6 +52,7 @@ instance Show Value where
     show (VChar c) = show c
     show (VClosure _ p b) = "λ" ++ p ++ " -> " ++ show b
     show (VList l) = show l
+    show (VPair a b) = "pair " ++ show a ++ " " ++ show b
     show (VPrim n _) = "<builtin " ++ n ++ ">"
 
 {- | show a value using its type;
@@ -59,7 +62,15 @@ display :: TypeMaybe -> Value -> String
 display t v = case (t, v) of
     (TCon (TCList (TLit CChar)), VList cs) -> show [c | VChar c <- cs]
     (TCon (TCList et), VList vs) -> "[" ++ intercalate ", " (map (display et) vs) ++ "]"
+    (TCon (TCPair at bt), VPair a b) -> "pair " ++ component at a ++ " " ++ component bt b
     _ -> show v
+  where
+    -- nested pairs and functions are parenthesized, so the output reads back as an expression;
+    -- this checks the value rather than the type, since a component's type may be a type variable
+    component ct cv = case cv of
+        VPair{} -> "(" ++ display ct cv ++ ")"
+        VClosure{} -> "(" ++ display ct cv ++ ")"
+        _ -> display ct cv
 
 type Eval a = ReaderT Env (Except String) a
 
@@ -180,6 +191,10 @@ evalOpEq (VList a) (VList b)
     | otherwise = VBool . and <$> zipWithM (\x y -> isTrue <$> evalOpEq x y) a b
   where
     isTrue = (== VBool True)
+evalOpEq (VPair a b) (VPair a' b') =
+    evalOpEq a a' >>= \case
+        VBool True -> evalOpEq b b'
+        v -> return v
 -- two functions are never equal, even if they are the same closure
 evalOpEq (VClosure{}) (VClosure{}) = return $ VBool False
 evalOpEq (VPrim{}) (VPrim{}) = return $ VBool False

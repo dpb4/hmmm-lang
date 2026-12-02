@@ -51,6 +51,9 @@ tChar = T CChar
 tList :: Type -> Type
 tList = TC . TCList
 
+tPair :: Type -> Type -> Type
+tPair a b = TC (TCPair a b)
+
 -- | the type annotation of @let x: <ann> = x in x@
 annotates :: String -> Type -> Assertion
 annotates ann t = ("let x: " ++ ann ++ " = x in x") `parsesTo` ELet ("x" .: t) (v "x") (v "x")
@@ -395,6 +398,28 @@ parserTests =
             , testCase "empty brackets are not a type" $ rejects "let x: [] = x in x"
             , testCase "unclosed list type fails" $ rejects "let x: [Int = x in x"
             , testCase "list type of an unknown type fails" $ rejects "let x: [Float] = x in x"
+            ]
+        , testGroup
+            "Pair types"
+            [ testCase "Pair A B" $ "Pair Int Bool" `annotates` tPair tInt tBool
+            , testCase "components can be lists" $ "Pair [Int] Str" `annotates` tPair (tList tInt) (tList tChar)
+            , testCase "nested in the first component" $
+                "Pair Pair Int Bool Char" `annotates` tPair (tPair tInt tBool) tChar
+            , testCase "nested in the second component" $
+                "Pair Int (Pair Bool Char)" `annotates` tPair tInt (tPair tBool tChar)
+            , testCase "pair binds tighter than ->" $
+                "Pair Int Bool -> Int" `annotates` tPair tInt tBool ~> tInt
+            , testCase "a function component needs parentheses" $
+                "Pair (Int -> Int) Bool" `annotates` tPair (tInt ~> tInt) tBool
+            , testCase "list of pairs" $ do
+                "[Pair Int Bool]" `annotates` tList (tPair tInt tBool)
+                "List Pair Int Bool" `annotates` tList (tPair tInt tBool)
+            , testCase "pair types on lambda parameters" $
+                "\\(p: Pair Int Int) -> p" `parsesTo` EAbs ("p" .: tPair tInt tInt) (v "p")
+            , testCase "pair with one component fails" $ rejects "let x: Pair Int = x in x"
+            , testCase "pair with no components fails" $ rejects "let x: Pair = x in x"
+            , testCase "pair is a plain function at the value level" $
+                "pair 1 true" `parsesTo` EApp (EApp (v "pair") (int 1)) (ELit (LBool True))
             ]
         , testGroup
             "Top level"

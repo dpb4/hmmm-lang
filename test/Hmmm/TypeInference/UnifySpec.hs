@@ -33,6 +33,24 @@ unifyTests =
             fmap (`applySubst` var "b") r @?= Right int
         , testCase "a -> a ~ Int -> Bool fails" $
             assertLeft "should fail" (runUnify (var "a" ~> var "a") (int ~> bool))
+        , testCase "pair components unify" $ do
+            let r = runUnify (pair (var "a") (var "b")) (pair int bool)
+            fmap (`applySubst` var "a") r @?= Right int
+            fmap (`applySubst` var "b") r @?= Right bool
+        , testCase "Pair Int Bool ~ Pair Bool Int fails" $
+            assertLeft "should fail" (runUnify (pair int bool) (pair bool int))
+        , testCase "first component bindings propagate to the second" $
+            assertLeft "Pair a a ~ Pair Int Bool should fail" (runUnify (pair (var "a") (var "a")) (pair int bool))
+        , testCase "second component bindings propagate back to the first" $ do
+            let r = runUnify (pair (var "a") (var "b")) (pair (var "b") int)
+            fmap (`applySubst` var "a") r @?= Right int
+            fmap (`applySubst` var "b") r @?= Right int
+        , testCase "pair vs list fails" $
+            assertLeft "should fail" (runUnify (pair int int) (list int))
+        , testCase "pair vs function fails" $
+            assertLeft "should fail" (runUnify (pair int int) (int ~> int))
+        , testCase "pair occurs check" $
+            assertLeft "a ~ Pair a Int should fail" (runUnify (var "a") (pair (var "a") int))
         , testCase "solve threads substitutions through constraints" $ do
             let r = runSolve [Constraint (var "a") (var "b"), Constraint (var "b") int]
             fmap (`applySubst` var "a") r @?= Right int

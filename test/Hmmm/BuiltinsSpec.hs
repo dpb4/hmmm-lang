@@ -42,6 +42,14 @@ call f = foldl EApp (EVar f)
 lam :: Name -> Expr -> Expr
 lam = EAbs . (`Bind` Nothing)
 
+true, false :: Expr
+true = ELit (LBool True)
+false = ELit (LBool False)
+
+-- | @pair a b@
+mkPair :: Expr -> Expr -> Expr
+mkPair a b = call "pair" [a, b]
+
 builtinTests :: TestTree
 builtinTests =
     testGroup
@@ -85,6 +93,109 @@ builtinTests =
             , testCase "empty? [1]" $ runs (call "empty?" [ints [1]]) bool (VBool False)
             , testCase "empty? \"\"" $ runEval builtinEnv (call "empty?" [strLit ""]) @?= Right (VBool True)
             , testCase "empty? of a non-list fails to type check" $ typeError (call "empty?" [lit 1])
+            ]
+        , testGroup
+            "Pairs"
+            [ testCase "pair 1 true" $ runs (mkPair (lit 1) true) (pair int bool) (VPair (VInt 1) (VBool True))
+            , testCase "first (pair 1 true)" $ runs (call "first" [mkPair (lit 1) true]) int (VInt 1)
+            , testCase "second (pair 1 true)" $ runs (call "second" [mkPair (lit 1) true]) bool (VBool True)
+            , testCase "components can be lists and strings" $
+                runs (mkPair (strLit "a") (ints [1])) (pair str (list int)) (VPair (VList [VChar 'a']) (vints [1]))
+            , testCase "nested pairs" $
+                -- first (second (pair 1 (pair 'a' true)))
+                runs
+                    (call "first" [call "second" [mkPair (lit 1) (mkPair (ELit (LChar 'a')) true)]])
+                    char
+                    (VChar 'a')
+            , testCase "pair is curried" $
+                case typeOf builtinTypes (call "pair" [lit 1]) of
+                    Right (TCon (TCFun (TVar b) (TCon (TCPair a (TVar b'))))) -> do
+                        a @?= int
+                        b @?= b'
+                    other -> assertFailure $ "expected b -> Pair Int b, got " ++ show other
+            , testCase "a partially applied pair can be finished later" $
+                -- let p1 = pair 1 in second (p1 true)
+                runs
+                    (ELet (Bind "p1" Nothing) (call "pair" [lit 1]) (call "second" [EApp (EVar "p1") true]))
+                    bool
+                    (VBool True)
+            , testCase "first : Pair a b -> a" $
+                case typeOf builtinTypes (EVar "first") of
+                    Right (TCon (TCFun (TCon (TCPair (TVar a) (TVar b))) (TVar r))) -> do
+                        r @?= a
+                        assertBool "the components are independent" (a /= b)
+                    other -> assertFailure $ "expected Pair a b -> a, got " ++ show other
+            , testCase "second : Pair a b -> b" $
+                case typeOf builtinTypes (EVar "second") of
+                    Right (TCon (TCFun (TCon (TCPair (TVar a) (TVar b))) (TVar r))) -> do
+                        r @?= b
+                        assertBool "the components are independent" (a /= b)
+                    other -> assertFailure $ "expected Pair a b -> b, got " ++ show other
+            , testCase "first of a non-pair fails to type check" $ do
+                typeError (call "first" [lit 1])
+                typeError (call "first" [ints [1, 2]])
+            , testCase "second of a non-pair fails to type check" $ typeError (call "second" [lit 1])
+            , testCase "using a component at the wrong type fails" $
+                -- first (pair 1 true) + 1 is fine, second (pair 1 true) + 1 is not
+                typeError (EOp OAdd (call "second" [mkPair (lit 1) true]) (lit 1))
+            , testCase "a list of pairs" $
+                runs
+                    (EList [mkPair (lit 1) true, mkPair (lit 2) false])
+                    (list (pair int bool))
+                    (VList [VPair (VInt 1) (VBool True), VPair (VInt 2) (VBool False)])
+            , testCase "a list of pairs must agree on both components" $
+                typeError (EList [mkPair (lit 1) true, mkPair true (lit 1)])
+            , testCase "a lambda over a pair is inferred" $
+                -- \p -> first p + second p
+                typeOf builtinTypes (lam "p" (EOp OAdd (call "first" [EVar "p"]) (call "second" [EVar "p"])))
+                    @?= Right (pair int int ~> int)
+            , testCase "applying a lambda to a pair" $
+                -- (\p -> if second p then first p else 0) (pair 1 true)
+                runs
+                    (EApp (lam "p" (EIf (call "second" [EVar "p"]) (call "first" [EVar "p"]) (lit 0))) (mkPair (lit 1) true))
+                    int
+                    (VInt 1)
+            , testCase "pairs with equal components are equal" $ do
+                runs (EOp OEq (mkPair (lit 1) true) (mkPair (lit 1) true)) bool (VBool True)
+                runs (EOp OEq (mkPair (strLit "ab") (ints [1])) (mkPair (strLit "ab") (ints [1]))) bool (VBool True)
+            , testCase "pairs differing in either component are unequal" $ do
+                runs (EOp OEq (mkPair (lit 1) true) (mkPair (lit 2) true)) bool (VBool False)
+                runs (EOp OEq (mkPair (lit 1) true) (mkPair (lit 1) false)) bool (VBool False)
+                runs (EOp ONeq (mkPair (lit 1) true) (mkPair (lit 1) false)) bool (VBool True)
+            , testCase "nested pairs are compared element-wise" $
+                runs
+                    (EOp OEq (mkPair (lit 1) (mkPair true (strLit "a"))) (mkPair (lit 1) (mkPair true (strLit "a"))))
+                    bool
+                    (VBool True)
+            , testCase "pairs of different types cannot be compared" $
+                typeError (EOp OEq (mkPair (lit 1) true) (mkPair true (lit 1)))
+            , testCase "annotated pair definitions" $ do
+                -- let p: Pair Int Bool = pair 1 true; first p
+                let prog t v =
+                        [ TELet (Bind "p" (Just t)) v
+                        , TEExpr (call "first" [EVar "p"])
+                        ]
+                    annot = TC (TCPair (T CInt) (T CBool))
+                typeOfProgram builtinTypes (prog annot (mkPair (lit 1) true)) @?= Right [int]
+                runEvalProgram builtinEnv (prog annot (mkPair (lit 1) true)) @?= Right [VInt 1]
+                assertLeft "pair true 1 is not a Pair Int Bool" (typeOfProgram builtinTypes (prog annot (mkPair true (lit 1))))
+            , testCase "a polymorphic swap" $ do
+                -- let swap (p) = pair (second p) (first p)
+                -- swap (pair 1 true); swap (pair "a" 'b')
+                let prog =
+                        [ TEFun
+                            (Bind "swap" Nothing)
+                            [Bind "p" Nothing]
+                            (mkPair (call "second" [EVar "p"]) (call "first" [EVar "p"]))
+                        , TEExpr (call "swap" [mkPair (lit 1) true])
+                        , TEExpr (call "swap" [mkPair (strLit "a") (ELit (LChar 'b'))])
+                        ]
+                typeOfProgram builtinTypes prog @?= Right [pair bool int, pair char str]
+                runEvalProgram builtinEnv prog
+                    @?= Right [VPair (VBool True) (VInt 1), VPair (VChar 'b') (VList [VChar 'a'])]
+            , testCase "pair builtins show by name" $ do
+                fmap show (runEval builtinEnv (EVar "pair")) @?= Right "<builtin pair>"
+                fmap show (runEval builtinEnv (EVar "first")) @?= Right "<builtin first>"
             ]
         , testGroup
             "As values"
