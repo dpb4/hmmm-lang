@@ -5,6 +5,7 @@ import qualified Data.Set as S
 import Helpers
 import Hmmm.Infer hiding (runInfer, typeOf, typeOfProgram)
 import qualified Hmmm.Infer as I
+import Hmmm.Parser (runParseTopExprs)
 import Hmmm.Syntax
 import Hmmm.Types
 import Test.Tasty
@@ -20,6 +21,10 @@ typeOf = I.typeOf M.empty
 
 typeOfProgram :: [TopExpr] -> Either String [TypeMaybe]
 typeOfProgram = I.typeOfProgram M.empty
+
+-- | parse a program and type check it
+checks :: String -> Either String [TypeMaybe]
+checks src = runParseTopExprs src >>= typeOfProgram
 
 -- let foo = \x -> x + 3 in foo 5
 exp1 :: Expr
@@ -430,6 +435,7 @@ programTests =
             typeOfProgram [TELet (plain "g") (lit 1), TELet (plain "g") true, TEExpr (EVar "g")]
                 @?= Right [bool]
         , recursionTests
+        , holeTests
         , testCase "top-level let ... in expression" $
             typeOfProgram [TEExpr (ELet (plain "x") (lit 1) (EVar "x"))] @?= Right [int]
         , testCase "type errors in unused definitions are reported" $
@@ -819,3 +825,40 @@ recursionTests =
     annotated = case sumDef of
         TEFun _ _ body -> TEFun ("sum" .: aInt) ["n" .: aInt] body
         other -> other
+
+holeTests :: TestTree
+holeTests =
+    testGroup
+        "Holes"
+        [ testCase "anonymous holes are inferred" $
+            checks "let f (x: _): [_] = [x + 1]\nf" @?= Right [int ~> list int]
+        , testCase "anonymous holes are independent" $
+            checks "let k (a: _, b: _) = a\nk 1 true" @?= Right [int]
+        , testCase "a named hole is the same type each time" $ do
+            checks "let same (a: _t, b: _t) = a == b\nsame 1 2" @?= Right [bool]
+            assertLeft "should fail" $ checks "let same (a: _t, b: _t) = a == b\nsame 1 true"
+        , testCase "differently named holes are independent" $
+            checks "let diff (a: _t, b: _u) = a\ndiff 1 true" @?= Right [int]
+        , testCase "named holes are still generalized" $
+            case checks "let pick (a: _t, b: _u): _t = a\npick" of
+                Right [TCon (TCFun (TVar a) (TCon (TCFun (TVar b) (TVar r))))] -> do
+                    r @?= a
+                    assertBool "the parameters are independent" (a /= b)
+                other -> assertFailure $ "expected a -> b -> a, got " ++ show other
+        , testCase "a polymorphic hole can be used at two types" $
+            checks "let pick (a: _t, b: _u): _t = a\npick 1 true\npick 'c' 2" @?= Right [int, char]
+        , testCase "holes are not rigid" $
+            checks "let bad (a: _t): _t = a + 1\nbad" @?= Right [int ~> int]
+        , testCase "a named hole can force a type error" $
+            -- x : t and [t] = t is an infinite type
+            assertLeft "should fail" $ checks "let f (x: _a): [_a] = x"
+        , testCase "named holes are scoped to their definition" $
+            checks "let f (x: _a) = x\nlet g (y: _a) = y + 1\nf true\ng 1" @?= Right [bool, int]
+        , testCase "a named hole is shared with annotations in the body" $ do
+            checks "let f (x: _a) = (\\(y: _a) -> y) 1\nf" @?= Right [int ~> int]
+            assertLeft "should fail" $ checks "let f (x: _a) = (\\(y: _a) -> y) x + (\\(z: _a) -> 1) true"
+        , testCase "holes in a top-level value annotation" $
+            checks "let xs: [_] = [1, 2]\nxs" @?= Right [list int]
+        , testCase "holes inside pairs and functions" $
+            checks "let ap (f: _a -> _b, x: _a): _b = f x\nap (\\n -> n + 1) 2" @?= Right [int]
+        ]

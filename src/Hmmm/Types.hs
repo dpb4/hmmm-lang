@@ -1,8 +1,10 @@
+{-# LANGUAGE DeriveTraversable #-}
 {-# LANGUAGE LambdaCase #-}
 
 -- | type representations and substitutions, shared by inference and unification
 module Hmmm.Types (
     ConcreteType (..),
+    Hole (..),
     TypeVar (..),
     TypeMaybe (..),
     TypeConstructor (..),
@@ -12,7 +14,6 @@ module Hmmm.Types (
     Subst,
     Substitutable (..),
     compose,
-    typeToMaybe,
 ) where
 
 import qualified Data.Map as M
@@ -21,6 +22,8 @@ import qualified Data.Set as S
 -- | a primitive type
 data ConcreteType = CInt | CBool | CChar deriving (Eq)
 
+data Hole = HAnon | HNamed String deriving (Eq)
+
 {- | type constructors to make primitive types into more interesting ones
 includes function, lists, and pairs
 -}
@@ -28,7 +31,27 @@ data TypeConstructor t
     = TCFun t t
     | TCList t
     | TCPair t t
+    deriving (Eq, Functor, Foldable, Traversable)
+
+data Type
+    = T ConcreteType
+    | H Hole
+    | TC (TypeConstructor Type)
     deriving (Eq)
+
+instance Show ConcreteType where
+    show CInt = "Int"
+    show CBool = "Bool"
+    show CChar = "Char"
+
+instance Show Hole where
+    show HAnon = "_"
+    show (HNamed h) = h
+
+instance Show Type where
+    showsPrec _ (T c) = shows c
+    showsPrec _ (H h) = shows h
+    showsPrec d (TC t) = showsPrec d t
 
 {- | types are shown with only the parentheses they need:
 @->@ is right-associative and binds loosest, so only a function on its left is parenthesized;
@@ -43,20 +66,6 @@ instance (Show t) => Show (TypeConstructor t) where
       where
         funPrec = 0
         appPrec = 1
-
-data Type
-    = T ConcreteType
-    | TC (TypeConstructor Type)
-    deriving (Eq)
-
-instance Show Type where
-    showsPrec _ (T c) = shows c
-    showsPrec d (TC t) = showsPrec d t
-
-instance Show ConcreteType where
-    show CInt = "Int"
-    show CBool = "Bool"
-    show CChar = "Char"
 
 newtype TypeVar = TV String deriving (Eq, Ord)
 
@@ -163,9 +172,3 @@ instance (Substitutable a) => Substitutable (M.Map k a) where
 -- | compose s1 s2 applies s2 first, then s1
 compose :: Subst -> Subst -> Subst
 compose s1 s2 = M.map (applySubst s1) s2 `M.union` s1
-
-typeToMaybe :: Type -> TypeMaybe
-typeToMaybe (T t) = TLit t
-typeToMaybe (TC (TCFun a b)) = TCon $ TCFun (typeToMaybe a) (typeToMaybe b)
-typeToMaybe (TC (TCList e)) = TCon $ TCList (typeToMaybe e)
-typeToMaybe (TC (TCPair a b)) = TCon $ TCPair (typeToMaybe a) (typeToMaybe b)

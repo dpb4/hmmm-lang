@@ -13,6 +13,7 @@ module Hmmm.Infer (
     programContext,
 ) where
 
+import Control.Monad ((>=>))
 import Control.Monad.Except
 import Control.Monad.Identity
 import Control.Monad.RWS
@@ -27,12 +28,23 @@ type Context = M.Map Name Polytype
 
 type FreeVarCount = Int
 
+data InferState = InferState
+    { freeVarCount :: FreeVarCount
+    -- ^ count of bound type variables
+    , holes :: M.Map Name TypeMaybe
+    -- ^ the named holes of the current top-level definition, so each @_name@ is one type
+    }
+
+-- | the state at the start of inference
+initInfer :: InferState
+initInfer = InferState 0 M.empty
+
 {- | RWS Monad with:
 Reader: typing context
 Writer: list of equality constraints
-State:  count of bound type variables
+State:  count of bound type variables, and named holes
 -}
-type Infer t = RWST Context [Constraint] FreeVarCount (Except String) t
+type Infer t = RWST Context [Constraint] InferState (Except String) t
 
 -- | universal closure over Type t
 generalize :: Context -> TypeMaybe -> Polytype
@@ -60,8 +72,8 @@ constrain a b = tell [Constraint a b]
 -- | get a new, free type variable
 fresh :: Infer TypeMaybe
 fresh = do
-    count <- get
-    modify (+ 1)
+    count <- gets freeVarCount
+    modify (\st -> st{freeVarCount = count + 1})
     return . TVar . TV $ show count
 
 -- | helper for making fn types
@@ -72,9 +84,26 @@ tfun a b = TCon $ TCFun a b
 tlist :: TypeMaybe -> TypeMaybe
 tlist e = TCon $ TCList e
 
+{- | convert an annotation into a type for inference;
+an anonymous hole (@_@) is a new type variable each time,
+while a named hole (@_name@) is the same type variable throughout its top-level definition
+-}
+typeToMaybe :: Type -> Infer TypeMaybe
+typeToMaybe = \case
+    T t -> return (TLit t)
+    H HAnon -> fresh
+    H (HNamed n) ->
+        gets (M.lookup n . holes) >>= \case
+            Just t -> return t
+            Nothing -> do
+                t <- fresh
+                modify (\st -> st{holes = M.insert n t (holes st)})
+                return t
+    TC tc -> TCon <$> traverse typeToMaybe tc
+
 inferBinding :: Binding -> Infer (Name, TypeMaybe)
 inferBinding (Bind n mt) = case mt of
-    Just t -> return $ (n, typeToMaybe t)
+    Just t -> (,) n <$> typeToMaybe t
     Nothing -> do
         t <- fresh
         return (n, t)
@@ -113,7 +142,7 @@ inferFun params rett body = do
     ps <- traverse inferBinding params
     let mono = M.fromList [(n, ForAll S.empty t) | (n, t) <- ps]
     bodyt <- local (M.union mono) (infer body)
-    traverse_ (constrain bodyt . typeToMaybe) rett
+    traverse_ (typeToMaybe >=> constrain bodyt) rett
     return $ foldr (tfun . snd) bodyt ps
 
 inferOp :: Operator -> Infer TypeMaybe
@@ -196,7 +225,9 @@ infer = \case
 
 -- | generate the constraints of an expression, starting from the given context (eg. the builtins)
 runInfer :: Context -> Expr -> Either String (TypeMaybe, FreeVarCount, [Constraint])
-runInfer ctx i = runIdentity $ runExceptT $ runRWST (infer i) ctx 0
+runInfer ctx i = do
+    (t, st, cs) <- runIdentity $ runExceptT $ runRWST (infer i) ctx initInfer
+    return (t, freeVarCount st, cs)
 
 -- | infer the constraints of an expression, solve them, and return its type
 typeOf :: Context -> Expr -> Either String TypeMaybe
@@ -208,7 +239,7 @@ typeOf ctx e = do
 -- | the type of each top-level expression, and the context after the last definition
 inferProgram :: [TopExpr] -> Infer ([TypeMaybe], Context)
 inferProgram [] = (,) [] <$> ask
-inferProgram (top : rest) = case top of
+inferProgram (top : rest) = clearHoles >> case top of
     TELet bind val -> define bind (infer val)
     TEFun (Bind name rett) params body -> define (Bind name Nothing) (inferRecFun name params rett body)
     TEExpr e -> do
@@ -219,6 +250,8 @@ inferProgram (top : rest) = case top of
     define bind val = do
         (name, t, s) <- inferDefinition bind val
         local (M.insert name t . applySubst s) (inferProgram rest)
+    -- named holes are scoped to a single top-level definition
+    clearHoles = modify (\st -> st{holes = M.empty})
 
 -- | the type of each top-level expression in a program, in order
 typeOfProgram :: Context -> [TopExpr] -> Either String [TypeMaybe]
@@ -230,5 +263,5 @@ programContext ctx prog = snd <$> checkProgram ctx prog
 
 checkProgram :: Context -> [TopExpr] -> Either String ([TypeMaybe], Context)
 checkProgram ctx prog = do
-    (r, _, _) <- runIdentity $ runExceptT $ runRWST (inferProgram prog) ctx 0
+    (r, _, _) <- runIdentity $ runExceptT $ runRWST (inferProgram prog) ctx initInfer
     return r

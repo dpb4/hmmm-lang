@@ -38,19 +38,21 @@ runParse input =
         Left err -> Left $ show err
         Right expr -> Right expr
 
+hmmmDef :: Tok.LanguageDef ()
+hmmmDef =
+    emptyDef
+        { Tok.identStart = satisfy (\c -> isLetter c && c /= 'λ')
+        , Tok.identLetter = alphaNum <|> char '?'
+        , Tok.commentLine = "--"
+        , Tok.reservedNames = ["if", "then", "else", "let", "in", "true", "false", "and", "or"]
+        , Tok.reservedOpNames = ["+", "-", "->", "=", ":", "\\", "λ", ",", "==", "/=", ">", "<", ">=", "<=", "and", "or", "++", "+++", "."]
+        }
+
 {- | every token parser consumes the whitespace after,
 SO NO OTHER PARSER needs to deal with whitespace
 -}
 lexer :: Tok.TokenParser ()
-lexer =
-    Tok.makeTokenParser
-        emptyDef
-            { Tok.identStart = satisfy (\c -> isLetter c && c /= 'λ')
-            , Tok.identLetter = alphaNum <|> char '?'
-            , Tok.commentLine = "--"
-            , Tok.reservedNames = ["if", "then", "else", "let", "in", "true", "false", "and", "or"]
-            , Tok.reservedOpNames = ["+", "-", "->", "=", ":", "\\", "λ", ",", "==", "/=", ">", "<", ">=", "<=", "and", "or", "++", "+++", "."]
-            }
+lexer = Tok.makeTokenParser hmmmDef
 
 identifier :: Parser String
 identifier = Tok.identifier lexer
@@ -182,6 +184,17 @@ parseBinding = Bind <$> parseId <*> optionMaybe (reservedOp ":" *> parseType)
 parseType :: Parser Type
 parseType = foldr1 (\a b -> TC (TCFun a b)) <$> sepBy1 parseTypeAtom (reservedOp "->")
 
+{- | parse a type annotation hole;
+can either be anonymous (_) or named (_name)
+-}
+parseHole :: Parser Type
+parseHole = Tok.lexeme lexer $ do
+    _ <- char '_'
+    maybeToHole <$> optionMaybe name
+  where
+    maybeToHole = H . maybe HAnon HNamed
+    name = many1 (Tok.identLetter hmmmDef)
+
 {- | list types can be written @[T]@ or @List T@; @str@ is a synonym for @[Char]@;
 @List@ applies to a single type atom, so it binds tighter than @->@:
 @List Int -> Int@ = @(List Int) -> Int@
@@ -190,6 +203,7 @@ parseTypeAtom :: Parser Type
 parseTypeAtom =
     parens parseType
         <|> (tlist <$> brackets parseType)
+        <|> parseHole
         <|> (named =<< identifier)
         <?> "type"
   where

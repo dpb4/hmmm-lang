@@ -4,7 +4,7 @@
 
 -- booleans
 
-let not (b: Bool) = if b then false else true
+let not (b: Bool): Bool = if b then false else true
 
 
 

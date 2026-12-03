@@ -54,6 +54,12 @@ tList = TC . TCList
 tPair :: Type -> Type -> Type
 tPair a b = TC (TCPair a b)
 
+hole :: Type
+hole = H HAnon
+
+named :: String -> Type
+named = H . HNamed
+
 -- | the type annotation of @let x: <ann> = x in x@
 annotates :: String -> Type -> Assertion
 annotates ann t = ("let x: " ++ ann ++ " = x in x") `parsesTo` ELet ("x" .: t) (v "x") (v "x")
@@ -420,6 +426,44 @@ parserTests =
             , testCase "pair with no components fails" $ rejects "let x: Pair = x in x"
             , testCase "pair is a plain function at the value level" $
                 "pair 1 true" `parsesTo` EApp (EApp (v "pair") (int 1)) (ELit (LBool True))
+            ]
+        , testGroup
+            "Holes"
+            [ testCase "anonymous hole" $ "_" `annotates` hole
+            , testCase "named hole" $ "_a" `annotates` named "a"
+            , testCase "a hole's name can be longer" $ "_elem" `annotates` named "elem"
+            , testCase "a hole's name can start with a digit" $ "_1" `annotates` named "1"
+            , testCase "a hole's name can contain ?" $ "_ok?" `annotates` named "ok?"
+            , testCase "a hole's name can be a reserved word" $ do
+                "_and" `annotates` named "and"
+                "_if" `annotates` named "if"
+            , testCase "a hole's name can be a type name" $ "_Int" `annotates` named "Int"
+            , testCase "holes inside lists" $ do
+                "[_]" `annotates` tList hole
+                "List _a" `annotates` tList (named "a")
+            , testCase "holes in functions" $ "_ -> _a" `annotates` hole ~> named "a"
+            , testCase "holes in pairs" $ "Pair _a _a" `annotates` tPair (named "a") (named "a")
+            , testCase "holes mix with concrete types" $
+                "Int -> [_] -> Pair _a Bool" `annotates` tInt ~> tList hole ~> tPair (named "a") tBool
+            , testCase "a space ends the hole" $
+                -- _ a is an anonymous hole followed by a stray name, not the hole _a
+                rejects "let x: _ a = x in x"
+            , testCase "a hole is a single token" $
+                "Pair _ _" `annotates` tPair hole hole
+            , testCase "a comment after a hole" $
+                "let x: _a -- comment\n  = x in x" `parsesTo` ELet ("x" .: named "a") (v "x") (v "x")
+            , testCase "holes on lambda parameters" $
+                "\\(x: _) -> x" `parsesTo` EAbs ("x" .: hole) (v "x")
+            , testCase "holes in a top-level function" $
+                "let f (a: _t, b: _t): [_t] = [a, b]"
+                    `programIs` [TEFun ("f" .: tList (named "t")) ["a" .: named "t", "b" .: named "t"] (EList [v "a", v "b"])]
+            , testCase "holes are not expressions" $ do
+                rejects "_"
+                rejects "_x"
+                rejects "f _x"
+            , testCase "identifiers cannot start with an underscore" $ do
+                rejects "let _x = 1 in _x"
+                rejectsProgram "let _f (x) = x"
             ]
         , testGroup
             "Top level"
