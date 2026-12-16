@@ -9,10 +9,10 @@ module Hmmm.Eval (
     runEvalProgram,
     programEnv,
     display,
+    illTyped,
     Value (..),
 ) where
 
-import Control.Monad (zipWithM)
 import Control.Monad.Except
 import Control.Monad.Reader
 import Data.List
@@ -32,10 +32,7 @@ data Value
     | -- | a builtin function, implemented in Haskell
       VPrim Name (Value -> Eval Value)
 
-{- | structural equality for tests;
-builtins are compared by name
-hmmm's @==@ uses evalOpEq, wherein functions are never equal
--}
+-- | builtins are compared by name, other functions are never equal
 instance Eq Value where
     VInt a == VInt b = a == b
     VBool a == VBool b = a == b
@@ -65,7 +62,7 @@ display t v = case (t, v) of
     (TCon (TCPair at bt), VPair a b) -> "pair " ++ component at a ++ " " ++ component bt b
     _ -> show v
   where
-    -- nested pairs and functions are parenthesized, so the output reads back as an expression;
+    -- nested pairs and functions are parenthesized, so the output reads back as an expression
     -- this checks the value rather than the type, since a component's type may be a type variable
     component ct cv = case cv of
         VPair{} -> "(" ++ display ct cv ++ ")"
@@ -130,7 +127,7 @@ evalIf cond a b =
     eval cond >>= \case
         VBool True -> eval a
         VBool False -> eval b
-        v -> throwError ("if condition must be a bool (got " ++ show v ++ ")")
+        _ -> illTyped "if"
 
 evalAbs :: Binding -> Expr -> Eval Value
 evalAbs (Bind param _) body = asks (\env -> VClosure env param body)
@@ -150,7 +147,7 @@ apply :: Value -> Value -> Eval Value
 apply fun arg = case fun of
     VClosure cenv param body -> local (const (M.insert param arg cenv)) (eval body)
     VPrim _ f -> f arg
-    _ -> throwError ("applying a non-function " ++ show fun ++ " to an argument")
+    _ -> illTyped "application"
 
 evalOp :: Operator -> Expr -> Expr -> Eval Value
 evalOp o ae be = do
@@ -175,84 +172,72 @@ evalOp o ae be = do
 
 evalOpAdd :: Value -> Value -> Eval Value
 evalOpAdd (VInt a) (VInt b) = return $ VInt (a + b)
-evalOpAdd x y = throwError ("(+) requires two integers (got " ++ show x ++ ", " ++ show y ++ ")")
+evalOpAdd _ _ = illTyped "(+)"
 
 evalOpSub :: Value -> Value -> Eval Value
 evalOpSub (VInt a) (VInt b) = return $ VInt (a - b)
-evalOpSub x y = throwError ("(-) requires two integers (got " ++ show x ++ ", " ++ show y ++ ")")
+evalOpSub _ _ = illTyped "(-)"
 
 evalOpEq :: Value -> Value -> Eval Value
-evalOpEq (VInt a) (VInt b) = return $ VBool (a == b)
-evalOpEq (VBool a) (VBool b) = return $ VBool (a == b)
-evalOpEq (VChar a) (VChar b) = return $ VBool (a == b)
--- lists are equal if they have the same length and each pair of elements is equal
-evalOpEq (VList a) (VList b)
-    | length a /= length b = return $ VBool False
-    | otherwise = VBool . and <$> zipWithM (\x y -> isTrue <$> evalOpEq x y) a b
-  where
-    isTrue = (== VBool True)
-evalOpEq (VPair a b) (VPair a' b') =
-    evalOpEq a a' >>= \case
-        VBool True -> evalOpEq b b'
-        v -> return v
--- two functions are never equal, even if they are the same closure
-evalOpEq (VClosure{}) (VClosure{}) = return $ VBool False
-evalOpEq (VPrim{}) (VPrim{}) = return $ VBool False
-evalOpEq _ _ = return $ VBool False
+evalOpEq a b = return $ VBool (valueEq a b)
 
 evalOpNeq :: Value -> Value -> Eval Value
-evalOpNeq a b =
-    evalOpEq a b >>= \case
-        VBool eq -> return $ VBool (not eq)
-        v -> throwError ("(==) returned a non-bool (SHOULD NOT HAPPEN)" ++ show v)
+evalOpNeq a b = return $ VBool (not (valueEq a b))
+
+valueEq :: Value -> Value -> Bool
+valueEq (VInt a) (VInt b) = a == b
+valueEq (VBool a) (VBool b) = a == b
+valueEq (VChar a) (VChar b) = a == b
+valueEq (VList a) (VList b) = listEq a b
+  where
+    listEq (x : xs) (y : ys) = valueEq x y && listEq xs ys
+    listEq [] [] = True
+    listEq _ _ = False
+valueEq (VPair a b) (VPair a' b') = valueEq a a' && valueEq b b'
+-- two functions are never equal, even if they are the same closure
+valueEq _ _ = False
 
 evalOpGt :: Value -> Value -> Eval Value
 evalOpGt (VInt a) (VInt b) = return $ VBool (a > b)
-evalOpGt x y = throwError ("(>) requires two integers (got " ++ show x ++ ", " ++ show y ++ ")")
+evalOpGt _ _ = illTyped "(>)"
 
 evalOpGeq :: Value -> Value -> Eval Value
 evalOpGeq (VInt a) (VInt b) = return $ VBool (a >= b)
-evalOpGeq x y = throwError ("(>=) requires two integers (got " ++ show x ++ ", " ++ show y ++ ")")
+evalOpGeq _ _ = illTyped "(>=)"
 
 evalOpLt :: Value -> Value -> Eval Value
 evalOpLt (VInt a) (VInt b) = return $ VBool (a < b)
-evalOpLt x y = throwError ("(<) requires two integers (got " ++ show x ++ ", " ++ show y ++ ")")
+evalOpLt _ _ = illTyped "(<)"
 
 evalOpLeq :: Value -> Value -> Eval Value
 evalOpLeq (VInt a) (VInt b) = return $ VBool (a <= b)
-evalOpLeq x y = throwError ("(<=) requires two integers (got " ++ show x ++ ", " ++ show y ++ ")")
+evalOpLeq _ _ = illTyped "(<=)"
 
 evalOpCons :: Value -> Value -> Eval Value
 evalOpCons e (VList l) = return $ VList (e : l)
-evalOpCons x y = throwError ("(++) requires an element and a list (got " ++ show x ++ ", " ++ show y ++ ")")
+evalOpCons _ _ = illTyped "(++)"
 
 evalOpAppend :: Value -> Value -> Eval Value
 evalOpAppend (VList l) (VList r) = return $ VList (l ++ r)
-evalOpAppend x y = throwError ("(+++) requires two lists (got " ++ show x ++ ", " ++ show y ++ ")")
+evalOpAppend _ _ = illTyped "(+++)"
 
 evalOpAnd :: Expr -> Expr -> Eval Value
-evalOpAnd a b = do
-    a' <- eval a
-    case a' of
-        VBool True -> do
-            b' <- eval b
-            case b' of
-                VBool _ -> return b'
-                _ -> throwError ("(and) requires bools (got " ++ show b' ++ ")")
-        VBool False -> return a'
-        _ -> throwError ("(and) requires bools (got " ++ show a' ++ ")")
+evalOpAnd a b =
+    eval a >>= \case
+        VBool True -> eval b
+        a' -> return a'
 
 evalOpOr :: Expr -> Expr -> Eval Value
-evalOpOr a b = do
-    a' <- eval a
-    case a' of
-        VBool False -> do
-            b' <- eval b
-            case b' of
-                VBool _ -> return b'
-                _ -> throwError ("(or) requires bools (got " ++ show b' ++ ")")
-        VBool True -> return a'
-        _ -> throwError ("(or) requires bools (got " ++ show a' ++ ")")
+evalOpOr a b =
+    eval a >>= \case
+        VBool False -> eval b
+        a' -> return a'
+
+{- | a runtime type mismatch of some kind
+THIS SHOULD NEVER HAPPEN UNDER NORMAL CIRCUMSTANCES
+-}
+illTyped :: String -> a
+illTyped what = error ("ill-typed " ++ what ++ ", which should have been rejected by the type checker")
 
 evalLit :: Literal -> Eval Value
 evalLit l = return $ case l of

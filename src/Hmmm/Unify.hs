@@ -6,6 +6,7 @@ module Hmmm.Unify (
 ) where
 
 import Control.Monad.Except
+import Control.Monad.Writer
 import qualified Data.Map as M
 import qualified Data.Set as S
 import Hmmm.Types

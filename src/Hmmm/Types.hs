@@ -80,9 +80,9 @@ TFun TypeMaybe TypeMaybe  - a type constructed of other types (eg. List Int)
 Distinguished from Type, which is a TypeMaybe but without any unknown types
 -}
 data TypeMaybe
-    = TLit ConcreteType -- a known, primitive type
-    | TVar TypeVar -- an unknown type
-    | TCon (TypeConstructor TypeMaybe) -- a more complex type
+    = TLit ConcreteType
+    | TVar TypeVar
+    | TCon (TypeConstructor TypeMaybe)
     deriving (Eq)
 
 instance Show TypeMaybe where

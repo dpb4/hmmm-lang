@@ -7,7 +7,7 @@ module Hmmm.Builtins (
     builtinEnv,
 ) where
 
-import Control.Monad.Except
+import Control.Monad.Except (throwError)
 import qualified Data.Map as M
 import Hmmm.Eval
 import Hmmm.Infer (Context, generalize)
@@ -22,21 +22,21 @@ builtins =
     [ builtin "head" (list a ~> a) $ \case
         VList (x : _) -> return x
         VList [] -> throwError "head of an empty list"
-        v -> notAList "head" v
+        _ -> illTyped "head"
     , builtin "tail" (list a ~> list a) $ \case
         VList (_ : xs) -> return $ VList xs
         VList [] -> throwError "tail of an empty list"
-        v -> notAList "tail" v
+        _ -> illTyped "tail"
     , builtin "empty?" (list a ~> bool) $ \case
         VList xs -> return $ VBool (null xs)
-        v -> notAList "empty?" v
+        _ -> illTyped "empty?"
     , builtin "pair" (a ~> b ~> pair a b) $ (\x -> (return $ VPrim "pair'" (\y -> return (VPair x y))))
     , builtin "first" (pair a b ~> a) $ \case
         (VPair x _) -> return x
-        v -> notAPair "first" v
+        _ -> illTyped "first"
     , builtin "second" (pair a b ~> b) $ \case
         (VPair _ y) -> return y
-        v -> notAPair "second" v
+        _ -> illTyped "second"
     ]
   where
     a = TVar (TV "a")
@@ -50,12 +50,6 @@ builtins =
 -- | a builtin with its type generalized over all of its type variables
 builtin :: Name -> TypeMaybe -> (Value -> Eval Value) -> (Name, Polytype, Value)
 builtin name t f = (name, generalize M.empty t, VPrim name f)
-
-notAList :: Name -> Value -> Eval Value
-notAList name v = throwError ("(" ++ name ++ ") requires a list (got " ++ show v ++ ")")
-
-notAPair :: Name -> Value -> Eval Value
-notAPair name v = throwError ("(" ++ name ++ ") requires a pair (got " ++ show v ++ ")")
 
 -- | the starting context for type inference
 builtinTypes :: Context

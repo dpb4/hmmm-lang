@@ -1,5 +1,8 @@
+{-# LANGUAGE LambdaCase #-}
+
 module Hmmm.EvalSpec (evalTests) where
 
+import Control.Exception (ErrorCall (..), evaluate, try)
 import qualified Data.Map as M
 import Helpers (assertLeft, strLit)
 import qualified Helpers as H
@@ -26,6 +29,13 @@ runs prog expected = runEvalProgram prog @?= Right expected
 
 fails :: Expr -> Assertion
 fails e = assertLeft "should be a runtime error" (runEval e)
+
+-- | evaluation that hits an internal error, as only an ill-typed expression can
+crashes :: Expr -> Assertion
+crashes e =
+    try (evaluate (runEval e)) >>= \case
+        Left (ErrorCall _) -> return ()
+        Right r -> assertFailure ("should crash, but got " ++ show r)
 
 plain :: Name -> Binding
 plain n = Bind n Nothing
@@ -111,25 +121,29 @@ expressionTests =
         , operatorTests
         , listTests
         , testGroup
-            "Runtime errors (for programs that skip type checking)"
+            "Runtime errors"
             [ testCase "unbound variable" $ fails (v "x")
-            , testCase "applying a non-function" $ fails (EApp (lit 1) (lit 2))
-            , testCase "non-bool if condition" $ fails (EIf (lit 1) (lit 2) (lit 3))
-            , testCase "arithmetic on a non-integer" $ fails (add (lit 1) true)
+            ]
+        , testGroup
+            "Ill-typed programs (which the type checker rejects) are not checked at runtime"
+            [ testCase "applying a non-function" $ crashes (EApp (lit 1) (lit 2))
+            , testCase "non-bool if condition" $ crashes (EIf (lit 1) (lit 2) (lit 3))
+            , testCase "arithmetic on a non-integer" $ crashes (add (lit 1) true)
             , testCase "comparison on non-integers" $
-                mapM_ (\o -> fails (EOp o (str "a") (str "b"))) [OGt, OGeq, OLt, OLeq]
-            , testCase "and/or on non-bools" $
-                mapM_ (\o -> fails (EOp o (lit 1) (lit 0))) [OAnd, OOr]
-            , testCase "cons onto a non-list" $ fails (cons (lit 1) (lit 2))
+                mapM_ (\o -> crashes (EOp o (str "a") (str "b"))) [OGt, OGeq, OLt, OLeq]
+            , testCase "cons onto a non-list" $ crashes (cons (lit 1) (lit 2))
             , testCase "append with a non-list" $ do
-                fails (append (lit 1) (EList [lit 2]))
-                fails (append (EList [lit 1]) (lit 2))
+                crashes (append (lit 1) (EList [lit 2]))
+                crashes (append (EList [lit 1]) (lit 2))
+            , testCase "the right side of and/or is returned as is" $ do
+                EOp OAnd true (lit 1) `evalsTo` VInt 1
+                EOp OOr false (lit 1) `evalsTo` VInt 1
             ]
         ]
 
--- | an expression that fails if it is ever evaluated: 1 2
+-- | an expression that fails if it is ever evaluated: an unbound variable
 bad :: Expr
-bad = EApp (lit 1) (lit 2)
+bad = v "boom"
 
 -- | the result of each operator on each pair of operands
 truthTable :: Operator -> [(Expr, Expr, Bool)] -> Assertion
@@ -179,9 +193,6 @@ operatorTests =
             , testCase "a skipped right side is not checked to be a bool" $ do
                 EOp OAnd false (lit 1) `evalsTo` VBool False
                 EOp OOr true (lit 1) `evalsTo` VBool True
-            , testCase "an evaluated right side must be a bool" $ do
-                fails (EOp OAnd true (lit 1))
-                fails (EOp OOr false (lit 1))
             , testCase "short circuiting through nested and/or" $
                 -- false and boom or true and true
                 EOp OOr (EOp OAnd false bad) (EOp OAnd true true) `evalsTo` VBool True

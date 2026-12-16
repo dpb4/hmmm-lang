@@ -76,11 +76,9 @@ fresh = do
     modify (\st -> st{freeVarCount = count + 1})
     return . TVar . TV $ show count
 
--- | helper for making fn types
 tfun :: TypeMaybe -> TypeMaybe -> TypeMaybe
 tfun a b = TCon $ TCFun a b
 
--- | helper for making list types
 tlist :: TypeMaybe -> TypeMaybe
 tlist e = TCon $ TCList e
 
@@ -239,13 +237,14 @@ typeOf ctx e = do
 -- | the type of each top-level expression, and the context after the last definition
 inferProgram :: [TopExpr] -> Infer ([TypeMaybe], Context)
 inferProgram [] = (,) [] <$> ask
-inferProgram (top : rest) = clearHoles >> case top of
-    TELet bind val -> define bind (infer val)
-    TEFun (Bind name rett) params body -> define (Bind name Nothing) (inferRecFun name params rett body)
-    TEExpr e -> do
-        (t, cs) <- listen (infer e)
-        s <- either throwError return $ runSolve cs
-        (\(ts, ctx) -> (applySubst s t : ts, ctx)) <$> inferProgram rest
+inferProgram (top : rest) =
+    clearHoles >> case top of
+        TELet bind val -> define bind (infer val)
+        TEFun (Bind name rett) params body -> define (Bind name Nothing) (inferRecFun name params rett body)
+        TEExpr e -> do
+            (t, cs) <- listen (infer e)
+            s <- either throwError return $ runSolve cs
+            (\(ts, ctx) -> (applySubst s t : ts, ctx)) <$> inferProgram rest
   where
     define bind val = do
         (name, t, s) <- inferDefinition bind val
