@@ -1,30 +1,35 @@
-module Hmmm.TypeInference.InferSpec (inferTests, endToEndTests, annotationTests, programTests) where
+{-# LANGUAGE LambdaCase #-}
 
+module Hmmm.TypeInference.InferSpec (inferTests, endToEndTests, annotationTests, programTests, errorTests) where
+
+import Data.List (isInfixOf)
 import qualified Data.Map as M
 import qualified Data.Set as S
 import Helpers
+import Hmmm.Builtins (builtinTypes)
 import Hmmm.Infer hiding (runInfer, typeOf, typeOfProgram)
 import qualified Hmmm.Infer as I
-import Hmmm.Parser (runParseTopExprs)
+import Hmmm.Parser (runParse, runParseTopExprs)
 import Hmmm.Syntax
 import Hmmm.Types
+import Hmmm.Unify
 import Test.Tasty
 import Test.Tasty.HUnit
 
 -- these tests cover the core language, so they start from an empty context, without builtins
 
-runInfer :: Expr -> Either String (TypeMaybe, FreeVarCount, [Constraint])
+runInfer :: Expr -> Either TypeError (TypeMaybe, FreeVarCount, [Constraint])
 runInfer = I.runInfer M.empty
 
-typeOf :: Expr -> Either String TypeMaybe
+typeOf :: Expr -> Either TypeError TypeMaybe
 typeOf = I.typeOf M.empty
 
-typeOfProgram :: [TopExpr] -> Either String [TypeMaybe]
+typeOfProgram :: [TopExpr] -> Either TypeError [TypeMaybe]
 typeOfProgram = I.typeOfProgram M.empty
 
 -- | parse a program and type check it
-checks :: String -> Either String [TypeMaybe]
-checks src = runParseTopExprs src >>= typeOfProgram
+checks :: String -> Either TypeError [TypeMaybe]
+checks src = either (error . ("parse error: " ++)) typeOfProgram (runParseTopExprs src)
 
 -- let foo = \x -> x + 3 in foo 5
 exp1 :: Expr
@@ -273,10 +278,10 @@ annotationTests =
         "Annotations"
         [ testGroup
             "Lambda parameters"
-            [ testCase "annotated parameter is used directly, without a fresh variable" $ do
+            [ testCase "an annotated parameter is constrained to its annotation, so errors can point at it" $ do
                 let r = runInfer (EAbs ("x" .: aInt) (EVar "x"))
-                fmap (\(t, _, _) -> t) r @?= Right (int ~> int)
-                fmap (\(_, n, cs) -> (n, length cs)) r @?= Right (0, 0)
+                fmap (\(t, _, _) -> t) r @?= Right (var "0" ~> var "0")
+                fmap (\(_, n, cs) -> (n, length cs)) r @?= Right (1, 1)
             , testCase "\\(x: int) -> x  :  Int -> Int" $
                 typeOf (EAbs ("x" .: aInt) (EVar "x")) @?= Right (int ~> int)
             , testCase "\\(x: bool) -> x  :  Bool -> Bool" $
@@ -487,7 +492,7 @@ lam :: Name -> Expr -> Expr
 lam = EAbs . plain
 
 -- | a type of the form List a, for some type variable a
-isPolyList :: Either String TypeMaybe -> Assertion
+isPolyList :: Either TypeError TypeMaybe -> Assertion
 isPolyList t = case t of
     Right (TCon (TCList (TVar _))) -> return ()
     other -> assertFailure $ "expected List a, got " ++ show other
@@ -791,13 +796,16 @@ recursionTests =
                 @?= Right [int, bool]
         , testCase "returning itself is an infinite type" $
             -- let f (x) = f
-            assertLeft "should fail" $ typeOfProgram [TEFun (plain "f") [plain "x"] (EVar "f")]
+            assertLeft "should fail" $
+                typeOfProgram [TEFun (plain "f") [plain "x"] (EVar "f")]
         , testCase "a function with no parameters cannot refer to itself" $
             -- let f () = f
-            assertLeft "should fail" $ typeOfProgram [TEFun (plain "f") [] (EVar "f")]
+            assertLeft "should fail" $
+                typeOfProgram [TEFun (plain "f") [] (EVar "f")]
         , testCase "values cannot refer to themselves" $
             -- let x = x
-            assertLeft "should fail" $ typeOfProgram [TELet (plain "x") (EVar "x")]
+            assertLeft "should fail" $
+                typeOfProgram [TELet (plain "x") (EVar "x")]
         , testCase "a recursive function can use earlier definitions" $
             -- let one = 1; let f (n) = if n == 0 then one else f (n - one)
             typeOfProgram
@@ -851,7 +859,8 @@ holeTests =
             checks "let bad (a: _t): _t = a + 1\nbad" @?= Right [int ~> int]
         , testCase "a named hole can force a type error" $
             -- x : t and [t] = t is an infinite type
-            assertLeft "should fail" $ checks "let f (x: _a): [_a] = x"
+            assertLeft "should fail" $
+                checks "let f (x: _a): [_a] = x"
         , testCase "named holes are scoped to their definition" $
             checks "let f (x: _a) = x\nlet g (y: _a) = y + 1\nf true\ng 1" @?= Right [bool, int]
         , testCase "a named hole is shared with annotations in the body" $ do
@@ -862,3 +871,218 @@ holeTests =
         , testCase "holes inside pairs and functions" $
             checks "let ap (f: _a -> _b, x: _a): _b = f x\nap (\\n -> n + 1) 2" @?= Right [int]
         ]
+
+-- type errors
+
+-- | the origins of a derivation's constraints, in the shape of the derivation
+data Shape = Shape Origin [Shape] deriving (Eq, Show)
+
+origins :: Shape -> [Origin]
+origins (Shape o ss) = o : concatMap origins ss
+
+-- | the shape of a derivation, without the locations of a parsed program's expressions
+shape :: Derivation -> Shape
+shape d = Shape (unlocated o) (map shape (derivBecause d))
+  where
+    Constraint o _ _ = derivConstraint d
+    unlocated = \case
+        OApp f a -> OApp (stripLocations f) (stripLocations a)
+        OIfCond c -> OIfCond (stripLocations c)
+        OIfBranches a b -> OIfBranches (stripLocations a) (stripLocations b)
+        OOp op a b -> OOp op (stripLocations a) (stripLocations b)
+        OList l x -> OList (stripLocations l) (stripLocations x)
+        OAnnot n t body -> OAnnot n (stripTypeLocations t) (stripLocations body)
+        ODefinition b val -> ODefinition (stripBindingLocations b) (stripLocations val)
+        OParam b -> OParam (stripBindingLocations b)
+        ORecursive n body -> ORecursive n (stripLocations body)
+
+-- | the derivation of a mismatch, with the path and the two types that clashed
+mismatch :: Either TypeError a -> (Shape -> [Step] -> TypeMaybe -> TypeMaybe -> Assertion) -> Assertion
+mismatch r k = case r of
+    Left (Mismatch d p a b) -> k (shape d) p a b
+    Left err -> assertFailure $ "expected a mismatch, got " ++ show err
+    Right _ -> assertFailure "expected a mismatch, but it type checked"
+
+-- | the type error in an expression's source
+failure :: String -> TypeError
+failure src = case runParse src of
+    Left err -> error $ "parse error: " ++ err
+    Right e -> either id (\t -> error $ "expected a type error, got " ++ show t) (typeOf e)
+
+-- | the report of the type error in a program's source, by line
+reportProgram :: String -> [String]
+reportProgram src = case runParseTopExprs src of
+    Left err -> error $ "parse error: " ++ err
+    Right prog -> either (lines . renderTypeError Brief src) (\ts -> error $ "expected a type error, got " ++ show ts) (typeOfProgram prog)
+
+-- | the report of the type error in an expression's source, by line
+report :: Detail -> String -> [String]
+report detail src = lines $ renderTypeError detail src (failure src)
+
+-- \f -> \x -> if x then <then> else f 1
+fAndX :: Expr -> Expr
+fAndX thenCase = lam "f" $ lam "x" $ EIf (EVar "x") thenCase fOne
+  where
+    fOne = EApp (EVar "f") (lit 1)
+
+errorTests :: TestTree
+errorTests =
+    testGroup
+        "Type errors"
+        [ testCase "an undefined variable" $
+            typeOf (EVar "y") @?= Left (Undefined "y" Nothing)
+        , testCase "a mismatch is explained by the constraints that bound its variables" $
+            -- \f -> \x -> if x then f x else f 1
+            mismatch (typeOf (fAndX fx)) $ \s p a b -> do
+                (p, a, b) @?= ([], int, bool)
+                s @?= Shape (OIfCond x) [Shape (OApp f (lit 1)) [Shape (OApp f x) []]]
+        , testCase "constraints elsewhere in a type are not traced" $
+            -- \f -> \x -> if x then f x + 1 else f 1
+            -- the + only constrains the result of f, not its argument
+            mismatch (typeOf (fAndX (EOp OAdd fx (lit 1)))) $ \s _ _ _ ->
+                s @?= Shape (OIfCond x) [Shape (OApp f (lit 1)) [Shape (OApp f x) []]]
+        , testCase "the path locates a clash inside a type" $
+            -- [[1], [true]]
+            mismatch (typeOf (EList [one, tru])) $ \s p a b -> do
+                (p, a, b) @?= ([ListElem], int, bool)
+                s @?= Shape (OList (EList [one, tru]) tru) [Shape (OList (EList [one, tru]) one) [Shape (OList one (lit 1)) []], Shape (OList tru true) []]
+        , testCase "only the clashing part of each side is traced" $
+            -- if true then \x -> x + 1 else \y -> y and true
+            -- the results of the two functions are never compared, so are not traced
+            let plus = EOp OAdd x (lit 1)
+                andT = EOp OAnd (EVar "y") true
+                e = EIf true (lam "x" plus) (lam "y" andT)
+             in mismatch (typeOf e) $ \s p a b -> do
+                    (p, a, b) @?= ([FunArg], int, bool)
+                    s @?= Shape (OIfBranches (lam "x" plus) (lam "y" andT)) [Shape (OOp OAdd x (lit 1)) [], Shape (OOp OAnd (EVar "y") true) []]
+        , testCase "an infinite type is explained" $
+            -- \x -> x x
+            case typeOf (lam "x" (EApp x x)) of
+                Left (InfiniteType d p v t) -> do
+                    (p, v, t) @?= ([], tv "0", var "0" ~> var "1")
+                    shape d @?= Shape (OApp x x) []
+                other -> assertFailure $ "expected an infinite type, got " ++ show other
+        , testCase "a mismatch shows each step's goal, and each term with its type" $
+            case typeOf (fAndX (EOp OAdd fx (lit 1))) of
+                Left err ->
+                    lines (show err)
+                        @?= [ "cannot match Int with Bool"
+                            , "the condition of an if must be a Bool: t1 ~ Bool"
+                            , "│     `x` : t1 = Int"
+                            , "└ t1 = Int by function application: t0 ~ Int -> t4"
+                            , "  │     `f` : t0 = Int -> Int"
+                            , "  │     `1` : Int"
+                            , "  └ t0 = t1 -> t2 = Int -> Int by function application: t0 ~ t1 -> t2"
+                            , "          `f` : t0 = Int -> Int"
+                            , "          `x` : t1 = Int"
+                            ]
+                Right t -> assertFailure $ "expected a type error, got " ++ show t
+        , testCase "a path shows from the innermost step out" $
+            -- [[[1]], [[true]]]
+            case typeOf (EList [EList [one], EList [tru]]) of
+                Left err -> take 1 (lines (show err)) @?= ["cannot match Int with Bool, in the elements of a list, in the elements of a list"]
+                Right t -> assertFailure $ "expected a type error, got " ++ show t
+        , testCase "errors in programs are explained too" $
+            -- f : Int -> Int is known from its definition, so the clash is in the application alone
+            mismatch (checks "let f (x: Int) = x\nf true") $ \s p a b -> do
+                (p, a, b) @?= ([FunArg], int, bool)
+                s @?= Shape (OApp f true) []
+        , testCase "a constraint is revisited when another part of it is relevant" $
+            -- g n : Bool only because g (head xs) is the if's condition;
+            -- the application of pair (f n) to g n is reached first at its result, then again at its argument
+            let src = "let mix (f, g, xs, n) =\n if g (head xs) then pair (f n) (g n) else pair (f (head xs)) (n + 1)"
+                cond = EApp (EVar "g") (EApp (EVar "head") (EVar "xs"))
+             in mismatch (either (error . ("parse error: " ++)) (I.typeOfProgram builtinTypes) (runParseTopExprs src)) $ \s p _ _ -> do
+                    p @?= [PairSnd]
+                    assertBool "the if condition explains g n" (OIfCond cond `elem` origins s)
+        , testCase "a report quotes the source, and splits the derivation by side" $
+            -- the + is left out: it only constrains the result of f
+            report Brief "\\f -> \\x -> if x then f x + 1 else f 1"
+                @?= [ "1:16: cannot match Int with Bool"
+                    , "  the condition of an if must be a Bool"
+                    , "    1:16  `x` : Int"
+                    , "  Int, because:"
+                    , "    1:36  `f` is applied to `1`"
+                    , "    1:23    `f` is applied to `x`"
+                    ]
+        , testCase "a report gives each side of a clash its own explanation" $
+            report Brief "[[1], [true]]"
+                @?= [ "1:7: cannot match Int with Bool, in the elements of a list"
+                    , "  the elements of a list must have the same type"
+                    , "    1:1  the elements of `[[1], [true]]` : List Int"
+                    , "    1:7  `[true]`                        : List Bool"
+                    , "  Int, because:"
+                    , "    1:2  `[1]` is an element of `[[1], [true]]`"
+                    , "    1:3    `1` is an element of `[1]`"
+                    , "  Bool, because:"
+                    , "    1:8  `true` is an element of `[true]`"
+                    ]
+        , testCase "a quote leaves out the comments after an expression" $
+            assertBool "x is quoted alone" $
+                "    1:16  `x` : Int" `elem` report Brief "\\f -> \\x -> if x -- the condition\n  then f x else f 1"
+        , testCase "a quote of several lines shows the first" $
+            assertBool "the then branch is cut short" $
+                any (("`1 + …`" `isInfixOf`)) (report Brief "if true\n  then 1 +\n    1\n  else false")
+        , testCase "a verbose report adds the full derivation" $ do
+            let src = "\\f -> \\x -> if x then f x + 1 else f 1"
+            take 6 (report Verbose src) @?= report Brief src
+            drop 6 (report Verbose src) @?= ["", "complete derivation:"] ++ drop 1 (lines (show (failure src)))
+        , testCase "an undefined variable is located" $
+            report Brief "1 + y" @?= ["1:5: undefined variable y"]
+        , testCase "a definition that disagrees with its annotation is located at the annotation" $
+            reportProgram "-- a comment\nlet x: Bool = 1 + 2"
+                @?= [ "2:8: cannot match Bool with Int"
+                    , "  x must have the type of its value"
+                    , "    2:8   `x: Bool` : Bool"
+                    , "    2:15  `1 + 2`   : Int"
+                    , "  Int, because:"
+                    , "    2:15  `1 + 2` uses +"
+                    ]
+        , testCase "a body that disagrees with its return type is located at both" $
+            reportProgram "let g (n): Bool =\n    n + 1"
+                @?= [ "1:12: cannot match Int with Bool"
+                    , "  g must match its annotation"
+                    , "    2:5   `n + 1`               : Int"
+                    , "    1:12  the annotation `Bool` : Bool"
+                    , "  Int, because:"
+                    , "    2:5  `n + 1` uses +"
+                    ]
+        , testCase "a parameter's annotation explains its type" $
+            reportProgram "let f (n: Int) =\n    if n > 0 then [n] else n"
+                @?= [ "2:19: cannot match List Int with Int"
+                    , "  the branches of an if must have the same type"
+                    , "    2:19  `[n]` : List Int"
+                    , "    2:28  `n`   : Int"
+                    , "  List Int, because:"
+                    , "    2:20  `n` is an element of `[n]`"
+                    , "    1:11    `n` is annotated with `Int`"
+                    , "  Int, because:"
+                    , "    1:11  `n` is annotated with `Int`"
+                    ]
+        , testCase "a parameter that disagrees with its annotation is located at the annotation" $
+            -- \(x: Bool) -> x + 1
+            mismatch (checks "\\(x: Bool) -> x + 1") $ \s _ a b -> do
+                (a, b) @?= (int, bool)
+                assertBool "the annotation explains it" (OParam ("x" .: aBool) `elem` origins s)
+        , testCase "a recursive function is located where it uses itself" $
+            reportProgram "let count (n) =\n    if n == 0 then 0 else 1 + count true"
+                @?= [ "2:31: cannot match Bool with Int, in the argument of a function"
+                    , "  the recursive uses of count must match its definition"
+                    , "    2:31  `count`, as used in its body : Bool -> Int"
+                    , "    2:5   `count`, as defined          : Int -> Int"
+                    , "  Bool, because:"
+                    , "    2:31  `count` is applied to `true`"
+                    , "  Int, because:"
+                    , "    2:8  `n == 0` uses =="
+                    ]
+        , testCase "an annotated definition is explained by its binding" $
+            mismatch (checks "let x: Bool = 1") $ \s p a b -> do
+                (p, a, b) @?= ([], bool, int)
+                s @?= Shape (ODefinition (Bind "x" (Just (T CBool))) (lit 1)) []
+        ]
+  where
+    f = EVar "f"
+    x = EVar "x"
+    fx = EApp f x
+    one = EList [lit 1]
+    tru = EList [true]

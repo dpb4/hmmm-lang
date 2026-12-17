@@ -7,15 +7,23 @@ import Hmmm.Types
 import Test.Tasty
 import Test.Tasty.HUnit
 
+-- | parse an expression, without the locations the parser records
+parsed :: String -> Either String Expr
+parsed = fmap stripLocations . runParse
+
 parsesTo :: String -> Expr -> Assertion
-parsesTo input expected = runParse input @?= Right expected
+parsesTo input expected = parsed input @?= Right expected
 
 rejects :: String -> Assertion
 rejects input = assertLeft ("parsing " ++ show input ++ " should fail") (runParse input)
 
 -- | parse a whole program of top-level items
 programIs :: String -> [TopExpr] -> Assertion
-programIs input expected = runParseTopExprs input @?= Right expected
+programIs input expected = fmap (map unlocated) (runParseTopExprs input) @?= Right expected
+  where
+    unlocated (TEFun bind params body) = TEFun (stripBindingLocations bind) (map stripBindingLocations params) (stripLocations body)
+    unlocated (TELet bind val) = TELet (stripBindingLocations bind) (stripLocations val)
+    unlocated (TEExpr e) = TEExpr (stripLocations e)
 
 rejectsProgram :: String -> Assertion
 rejectsProgram input = assertLeft ("parsing program " ++ show input ++ " should fail") (runParseTopExprs input)
@@ -82,7 +90,7 @@ parserTests =
             , testCase "a string is a list of chars" $
                 "\"ab\"" `parsesTo` EList [ELit (LChar 'a'), ELit (LChar 'b')]
             , testCase "a string is the same as its list of chars" $
-                runParse "\"ab\"" @?= runParse "['a', 'b']"
+                parsed "\"ab\"" @?= parsed "['a', 'b']"
             , testCase "the empty string is the empty list" $ "\"\"" `parsesTo` EList []
             , testCase "strings with spaces" $ "\"a b\"" `parsesTo` strLit "a b"
             , testCase "strings as list elements" $
@@ -192,7 +200,7 @@ parserTests =
             , testCase ". is application" $ "f . x" `parsesTo` EApp (v "f") (v "x")
             , testCase ". applies to everything on its right" $
                 "f . g x" `parsesTo` EApp (v "f") (EApp (v "g") (v "x"))
-            , testCase "f . g x is f (g x)" $ runParse "f . g x" @?= runParse "f (g x)"
+            , testCase "f . g x is f (g x)" $ parsed "f . g x" @?= parsed "f (g x)"
             , testCase "without . application is left associative" $
                 "f g x" `parsesTo` EApp (EApp (v "f") (v "g")) (v "x")
             , testCase ". is right associative" $
@@ -328,7 +336,7 @@ parserTests =
                 "λ(a, b, c) -> a"
                     `parsesTo` EAbs (b "a") (EAbs (b "b") (EAbs (b "c") (v "a")))
             , testCase "several parameters are the same as nested lambdas" $
-                runParse "\\(a, b) -> a + b" @?= runParse "\\a -> \\b -> a + b"
+                parsed "\\(a, b) -> a + b" @?= parsed "\\a -> \\b -> a + b"
             , testCase "parameters can be annotated" $
                 "\\(x: Int, y, f: Int -> Bool) -> f x"
                     `parsesTo` EAbs
@@ -508,5 +516,38 @@ parserTests =
                                 ]
             , testCase "two items on one line fail" $ rejectsProgram "let g = 9 let h = 1"
             , testCase "empty program fails" $ rejectsProgram ""
+            ]
+        , testGroup
+            "Locations"
+            -- a span runs from an expression's first token to just past its last, and the whitespace after it
+            [ testCase "an atom is located" $
+                fmap spanOf (runParse "x") @?= Right (Just (Span (1, 1) (1, 2)))
+            , testCase "an application is located from its function to its last argument" $
+                fmap spanOf (runParse "f x y") @?= Right (Just (Span (1, 1) (1, 6)))
+            , testCase "an operator is located from its left operand to its right" $
+                case runParse "f x + 1" of
+                    Right (ELoc sp (EOp OAdd a b)) -> do
+                        sp @?= Span (1, 1) (1, 8)
+                        spanOf a @?= Just (Span (1, 1) (1, 5))
+                        spanOf b @?= Just (Span (1, 7) (1, 8))
+                    other -> assertFailure $ "expected a located +, got " ++ show other
+            , testCase "a parenthesized expression is located with its parentheses, once" $
+                case runParse "(f x)" of
+                    Right (ELoc sp e) -> do
+                        sp @?= Span (1, 1) (1, 6)
+                        spanOf e @?= Nothing
+                    other -> assertFailure $ "expected a located expression, got " ++ show other
+            , testCase "an annotation is located" $
+                case runParseTopExprs "let x: Bool = 1" of
+                    Right [TELet (Bind _ (Just t)) _] -> t @?= TLoc (Span (1, 8) (1, 13)) tBool
+                    other -> assertFailure $ "expected one definition, got " ++ show other
+            , testCase "an annotation is located once, not each type inside it" $
+                case unLocated <$> runParse "\\(f: (Int -> Int) -> Int) -> f" of
+                    Right (EAbs (Bind _ (Just (TLoc _ t))) _) -> stripTypeLocations t @?= t
+                    other -> assertFailure $ "expected a located annotation, got " ++ show other
+            , testCase "locations count lines" $
+                case runParseTopExprs "let y =\n  f x" of
+                    Right [TELet _ val] -> spanOf val @?= Just (Span (2, 3) (2, 6))
+                    other -> assertFailure $ "expected one definition, got " ++ show other
             ]
         ]

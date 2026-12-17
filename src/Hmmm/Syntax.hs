@@ -1,3 +1,5 @@
+{-# LANGUAGE LambdaCase #-}
+
 -- | the abstract syntax tree shared by every phase
 module Hmmm.Syntax (
     Name,
@@ -6,6 +8,12 @@ module Hmmm.Syntax (
     Literal (..),
     Binding (..),
     TopExpr (..),
+    Span (..),
+    spanOf,
+    unLocated,
+    stripLocations,
+    stripBindingLocations,
+    usesOf,
 ) where
 
 import Data.List
@@ -24,7 +32,45 @@ data Expr
     | EOp Operator Expr Expr
     | ELit Literal
     | EList (List Expr)
+    | ELoc Span Expr -- an expression's location
     deriving (Eq)
+
+spanOf :: Expr -> Maybe Span
+spanOf (ELoc s _) = Just s
+spanOf _ = Nothing
+
+-- | the expression without its outermost locations
+unLocated :: Expr -> Expr
+unLocated (ELoc _ e) = unLocated e
+unLocated e = e
+
+stripLocations :: Expr -> Expr
+stripLocations = \case
+    ELoc _ e -> stripLocations e
+    EIf c a b -> EIf (stripLocations c) (stripLocations a) (stripLocations b)
+    EAbs p b -> EAbs (stripBindingLocations p) (stripLocations b)
+    ELet i v b -> ELet (stripBindingLocations i) (stripLocations v) (stripLocations b)
+    EApp f a -> EApp (stripLocations f) (stripLocations a)
+    EOp o a b -> EOp o (stripLocations a) (stripLocations b)
+    EList l -> EList (map stripLocations l)
+    e -> e
+
+usesOf :: Name -> Expr -> [Span]
+usesOf n = \case
+    ELoc s (EVar m) | m == n -> [s]
+    ELoc _ e -> usesOf n e
+    EIf c a b -> concatMap (usesOf n) [c, a, b]
+    EAbs (Bind m _) b
+        | m == n -> []
+        | otherwise -> usesOf n b
+    ELet (Bind m _) v b -> usesOf n v ++ (if m == n then [] else usesOf n b)
+    EApp f a -> usesOf n f ++ usesOf n a
+    EOp _ a b -> usesOf n a ++ usesOf n b
+    EList l -> concatMap (usesOf n) l
+    _ -> []
+
+stripBindingLocations :: Binding -> Binding
+stripBindingLocations (Bind n t) = Bind n (stripTypeLocations <$> t)
 
 data Operator
     = OAdd
@@ -69,6 +115,7 @@ instance Show Expr where
         EOp o a b -> show a ++ " " ++ show o ++ " " ++ show b
         ELit l -> show l
         EList l -> show l
+        ELoc _ l -> show l
 
 {- | a literal value as written in source code;
 string literals are parsed into lists of chars, so they have no literal of their own

@@ -1,5 +1,6 @@
 module Hmmm.PreludeSpec (preludeTests) where
 
+import Data.Bifunctor (first)
 import qualified Data.Map as M
 import Helpers
 import Hmmm.Eval
@@ -20,17 +21,17 @@ evaluates src expected = withLoaded $ \(Scope ctx env) -> case runParse src of
     Left err -> assertFailure $ "parse error: " ++ err
     Right e -> case (typeOf ctx e, runEval env e) of
         (Right t, Right v) -> display t v @?= expected
-        (Left err, _) -> assertFailure $ "type error: " ++ err
+        (Left err, _) -> assertFailure $ "type error: " ++ show err
         (_, Left err) -> assertFailure $ "runtime error: " ++ err
 
 -- | an expression that does not type check with the prelude loaded
 rejected :: String -> Assertion
 rejected src = withLoaded $ \(Scope ctx _) ->
-    assertLeft (src ++ " should not type check") (runParse src >>= typeOf ctx)
+    assertLeft (src ++ " should not type check") (first show (runParse src) >>= first show . typeOf ctx)
 
 -- | the type of a prelude name
 typeOfName :: String -> (TypeMaybe -> Assertion) -> Assertion
-typeOfName n k = withLoaded $ \(Scope ctx _) -> either assertFailure k (runParse n >>= typeOf ctx)
+typeOfName n k = withLoaded $ \(Scope ctx _) -> either assertFailure k (runParse n >>= first show . typeOf ctx)
 
 preludeTests :: TestTree
 preludeTests =
@@ -66,7 +67,7 @@ loadingTests =
             assertLeft "should fail" $ toEither (withPrelude builtinScope "let x = 1 + true")
         , testCase "a program can shadow a prelude definition" $ withLoaded $ \(Scope ctx env) -> do
             let prog = runParseTopExprs "let map (x) = x + 1\nmap 1"
-            (prog >>= typeOfProgram ctx) @?= Right [int]
+            (prog >>= first show . typeOfProgram ctx) @?= Right [int]
             (prog >>= runEvalProgram env) @?= Right [VInt 2]
         ]
   where

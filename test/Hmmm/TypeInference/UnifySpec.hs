@@ -1,15 +1,16 @@
 module Hmmm.TypeInference.UnifySpec (unifyTests) where
 
-import Control.Monad.Except (runExcept)
 import qualified Data.Map as M
 import Helpers
+import Hmmm.Syntax
 import Hmmm.Types
 import Hmmm.Unify
 import Test.Tasty
 import Test.Tasty.HUnit
 
-runUnify :: TypeMaybe -> TypeMaybe -> Either String Subst
-runUnify a b = runExcept (unify a b)
+-- | solve a single constraint; its origin does not matter here
+runUnify :: TypeMaybe -> TypeMaybe -> Either TypeError Subst
+runUnify a b = runSolve [Constraint (OIfBranches (EVar "a") (EVar "b")) a b]
 
 unifyTests :: TestTree
 unifyTests =
@@ -52,6 +53,6 @@ unifyTests =
         , testCase "pair occurs check" $
             assertLeft "a ~ Pair a Int should fail" (runUnify (var "a") (pair (var "a") int))
         , testCase "solve threads substitutions through constraints" $ do
-            let r = runSolve [Constraint (var "a") (var "b"), Constraint (var "b") int]
+            let r = runSolve [Constraint (OIfBranches (EVar "a") (EVar "b")) (var "a") (var "b"), Constraint (OAnnot "b" (T CInt) (EVar "b")) (var "b") int]
             fmap (`applySubst` var "a") r @?= Right int
         ]

@@ -36,7 +36,7 @@ withPrelude (Scope ctx env) source = do
     case [e | TEExpr e <- prog] of
         [] -> return ()
         e : _ -> Left $ "the prelude may only contain definitions, found the expression " ++ show e
-    ctx' <- first ("prelude type error:\n" ++) $ programContext ctx prog
+    ctx' <- first (("prelude type error:\n" ++) . show) $ programContext ctx prog
     env' <- first ("prelude runtime error:\n" ++) $ programEnv env prog
     return $ Scope ctx' env'
 

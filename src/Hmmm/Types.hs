@@ -9,8 +9,10 @@ module Hmmm.Types (
     TypeMaybe (..),
     TypeConstructor (..),
     Type (..),
+    Span (..),
+    typeSpan,
+    stripTypeLocations,
     Polytype (..),
-    Constraint (..),
     Subst,
     Substitutable (..),
     compose,
@@ -37,7 +39,27 @@ data Type
     = T ConcreteType
     | H Hole
     | TC (TypeConstructor Type)
+    | TLoc Span Type
     deriving (Eq)
+
+{- | a region of source code as (line, column), both from 1:
+from the start of its first token to just past its last, including any whitespace and comments after it
+-}
+data Span = Span (Int, Int) (Int, Int) deriving (Eq, Show)
+
+-- | the total span from the start of one to the end of the other
+instance Semigroup Span where
+    Span start _ <> Span _ end = Span start end
+
+typeSpan :: Type -> Maybe Span
+typeSpan (TLoc s _) = Just s
+typeSpan _ = Nothing
+
+stripTypeLocations :: Type -> Type
+stripTypeLocations = \case
+    TLoc _ t -> stripTypeLocations t
+    TC tc -> TC (stripTypeLocations <$> tc)
+    t -> t
 
 instance Show ConcreteType where
     show CInt = "Int"
@@ -52,6 +74,7 @@ instance Show Type where
     showsPrec _ (T c) = shows c
     showsPrec _ (H h) = shows h
     showsPrec d (TC t) = showsPrec d t
+    showsPrec d (TLoc _ t) = showsPrec d t
 
 {- | types are shown with only the parentheses they need:
 @->@ is right-associative and binds loosest, so only a function on its left is parenthesized;
@@ -95,11 +118,6 @@ data Polytype = ForAll (S.Set TypeVar) TypeMaybe
 
 instance Show Polytype where
     show (ForAll qvs t) = "∀ " ++ show qvs ++ ", " ++ show t
-
-data Constraint = Constraint TypeMaybe TypeMaybe
-
-instance Show Constraint where
-    show (Constraint a b) = show a ++ " c= " ++ show b
 
 {- | a map of type vars to actual assigned types
 this can be applied to any Substitutable
@@ -150,16 +168,6 @@ instance Substitutable Polytype where
       where
         unquantified = (foldr M.delete s qvs)
     freeTypeVars (ForAll qvs t) = S.difference (freeTypeVars t) qvs
-
-instance Substitutable Constraint where
-    applySubst s (Constraint t1 t2) = Constraint t1' t2'
-      where
-        t1' = applySubst s t1
-        t2' = applySubst s t2
-    freeTypeVars (Constraint t1 t2) = S.union tvs1 tvs2
-      where
-        tvs1 = freeTypeVars t1
-        tvs2 = freeTypeVars t2
 
 instance (Substitutable a) => Substitutable [a] where
     applySubst s = map (applySubst s)

@@ -113,6 +113,7 @@ eval = \case
     EOp o a b -> evalOp o a b
     ELit l -> evalLit l
     EList es -> evalList es
+    ELoc _ e -> eval e
 
 evalList :: (List Expr) -> Eval Value
 evalList es = traverse eval es >>= (return . VList)

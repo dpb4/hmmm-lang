@@ -22,4 +22,24 @@ syntaxTests =
                 show (EAbs (Bind "b" Nothing) (EIf (EVar "b") (ELit (LBool False)) (ELit (LBool True))))
                     @?= "λb -> if b then false else true"
             ]
+        , testGroup
+            "Uses of a name"
+            [ testCase "the uses of a name, in order" $
+                -- f x f
+                usesOf "f" (at 1 (EApp (at 2 (EApp (at 3 f) (at 4 x))) (at 5 f))) @?= [span' 3, span' 5]
+            , testCase "a lambda's parameter hides the name" $
+                -- \f -> f
+                usesOf "f" (at 1 (EAbs (Bind "f" Nothing) (at 2 f))) @?= []
+            , testCase "a let hides the name in its body, but not its value" $
+                -- let f = f in f
+                usesOf "f" (at 1 (ELet (Bind "f" Nothing) (at 2 f) (at 3 f))) @?= [span' 2]
+            , testCase "only located uses are found" $
+                usesOf "f" (EApp f x) @?= []
+            ]
         ]
+  where
+    f = EVar "f"
+    x = EVar "x"
+    -- a distinct span for each number
+    span' n = Span (n, 1) (n, 2)
+    at n = ELoc (span' n)

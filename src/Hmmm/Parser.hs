@@ -72,34 +72,48 @@ brackets = Tok.brackets lexer
 whiteSpace :: Parser ()
 whiteSpace = Tok.whiteSpace lexer
 
+-- | union two spans, leftmost to rightmost location
+spanned :: (Expr -> Expr -> Expr) -> Expr -> Expr -> Expr
+spanned f a b = maybe id ELoc ((<>) <$> spanOf a <*> spanOf b) (f a b)
+
+-- | record the source location of an expression
+located :: Parser Expr -> Parser Expr
+located p = do
+    start <- getPosition
+    e <- p
+    end <- getPosition
+    return $ ELoc (Span (pos start) (pos end)) (unLocated e)
+  where
+    pos s = (sourceLine s, sourceColumn s)
+
 opTable :: OperatorTable String () Identity Expr
 opTable =
     [
-        [ Infix (EOp OAdd <$ (continued *> reservedOp "+")) AssocLeft
-        , Infix (EOp OSub <$ (continued *> reservedOp "-")) AssocLeft
+        [ Infix (spanned (EOp OAdd) <$ (continued *> reservedOp "+")) AssocLeft
+        , Infix (spanned (EOp OSub) <$ (continued *> reservedOp "-")) AssocLeft
         ]
     ,
-        [ Infix (EOp OCons <$ (continued *> reservedOp "++")) AssocRight
-        , Infix (EOp OAppend <$ (continued *> reservedOp "+++")) AssocRight
+        [ Infix (spanned (EOp OCons) <$ (continued *> reservedOp "++")) AssocRight
+        , Infix (spanned (EOp OAppend) <$ (continued *> reservedOp "+++")) AssocRight
         ]
     ,
-        [ Infix (EOp OEq <$ (continued *> reservedOp "==")) AssocNone
-        , Infix (EOp ONeq <$ (continued *> reservedOp "/=")) AssocNone
-        , Infix (EOp OGt <$ (continued *> reservedOp ">")) AssocNone
-        , Infix (EOp OGeq <$ (continued *> reservedOp ">=")) AssocNone
-        , Infix (EOp OLt <$ (continued *> reservedOp "<")) AssocNone
-        , Infix (EOp OLeq <$ (continued *> reservedOp "<=")) AssocNone
+        [ Infix (spanned (EOp OEq) <$ (continued *> reservedOp "==")) AssocNone
+        , Infix (spanned (EOp ONeq) <$ (continued *> reservedOp "/=")) AssocNone
+        , Infix (spanned (EOp OGt) <$ (continued *> reservedOp ">")) AssocNone
+        , Infix (spanned (EOp OGeq) <$ (continued *> reservedOp ">=")) AssocNone
+        , Infix (spanned (EOp OLt) <$ (continued *> reservedOp "<")) AssocNone
+        , Infix (spanned (EOp OLeq) <$ (continued *> reservedOp "<=")) AssocNone
         ]
     ,
-        [ Infix (EOp OAnd <$ (continued *> reservedOp "and")) AssocLeft
+        [ Infix (spanned (EOp OAnd) <$ (continued *> reservedOp "and")) AssocLeft
         ]
     ,
-        [ Infix (EOp OOr <$ (continued *> reservedOp "or")) AssocLeft
+        [ Infix (spanned (EOp OOr) <$ (continued *> reservedOp "or")) AssocLeft
         ]
     , -- application with the lowest precedence, like haskell's $: f . g x = f (g x)
       -- it is only syntax, so it desugars to an ordinary application
 
-        [ Infix (EApp <$ (continued *> reservedOp ".")) AssocRight
+        [ Infix (spanned EApp <$ (continued *> reservedOp ".")) AssocRight
         ]
     ]
 
@@ -118,17 +132,18 @@ continued = do
 
 -- | application is left-associative: f x y = (f x) y
 parseApp :: Parser Expr
-parseApp = foldl1 EApp <$> ((:) <$> parseAtom <*> many (continued *> parseAtom))
+parseApp = foldl1 (spanned EApp) <$> ((:) <$> parseAtom <*> many (continued *> parseAtom))
 
 parseAtom :: Parser Expr
 parseAtom =
-    parseIf
-        <|> parseLet
-        <|> parseAbs
-        <|> parseLit
-        <|> (EVar <$> parseId)
-        <|> parseList
-        <|> parens parseExpr
+    located $
+        parseIf
+            <|> parseLet
+            <|> parseAbs
+            <|> parseLit
+            <|> (EVar <$> parseId)
+            <|> parseList
+            <|> parens parseExpr
 
 -- | an identifier that is not a reserved word
 parseId :: Parser Name
@@ -180,9 +195,17 @@ parseList = EList <$> brackets (sepBy parseExpr (reservedOp ","))
 parseBinding :: Parser Binding
 parseBinding = Bind <$> parseId <*> optionMaybe (reservedOp ":" *> parseType)
 
--- | function types are right-associative: Int -> Int -> Int = Int -> (Int -> Int)
 parseType :: Parser Type
-parseType = foldr1 (\a b -> TC (TCFun a b)) <$> sepBy1 parseTypeAtom (reservedOp "->")
+parseType = do
+    start <- getPosition
+    t <- parseFunType
+    end <- getPosition
+    return $ TLoc (Span (pos start) (pos end)) t
+  where
+    pos s = (sourceLine s, sourceColumn s)
+
+parseFunType :: Parser Type
+parseFunType = foldr1 (\a b -> TC (TCFun a b)) <$> sepBy1 parseTypeAtom (reservedOp "->")
 
 {- | parse a type annotation hole;
 can either be anonymous (_) or named (_name)
@@ -201,8 +224,8 @@ parseHole = Tok.lexeme lexer $ do
 -}
 parseTypeAtom :: Parser Type
 parseTypeAtom =
-    parens parseType
-        <|> (tlist <$> brackets parseType)
+    parens parseFunType
+        <|> (tlist <$> brackets parseFunType)
         <|> parseHole
         <|> (named =<< identifier)
         <?> "type"

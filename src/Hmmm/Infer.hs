@@ -22,7 +22,7 @@ import qualified Data.Map as M
 import qualified Data.Set as S
 import Hmmm.Syntax
 import Hmmm.Types
-import Hmmm.Unify (runSolve)
+import Hmmm.Unify
 
 type Context = M.Map Name Polytype
 
@@ -44,7 +44,7 @@ Reader: typing context
 Writer: list of equality constraints
 State:  count of bound type variables, and named holes
 -}
-type Infer t = RWST Context [Constraint] InferState (Except String) t
+type Infer t = RWST Context [Constraint] InferState (Except TypeError) t
 
 -- | universal closure over Type t
 generalize :: Context -> TypeMaybe -> Polytype
@@ -66,8 +66,8 @@ instantiate (ForAll qvs t) = do
     return $ applySubst subst t
 
 -- | create a new inference with constraint a=b
-constrain :: TypeMaybe -> TypeMaybe -> Infer ()
-constrain a b = tell [Constraint a b]
+constrain :: Origin -> TypeMaybe -> TypeMaybe -> Infer ()
+constrain o a b = tell [Constraint o a b]
 
 -- | get a new, free type variable
 fresh :: Infer TypeMaybe
@@ -98,6 +98,7 @@ typeToMaybe = \case
                 modify (\st -> st{holes = M.insert n t (holes st)})
                 return t
     TC tc -> TCon <$> traverse typeToMaybe tc
+    TLoc _ t -> typeToMaybe t
 
 inferBinding :: Binding -> Infer (Name, TypeMaybe)
 inferBinding (Bind n mt) = case mt of
@@ -106,16 +107,25 @@ inferBinding (Bind n mt) = case mt of
         t <- fresh
         return (n, t)
 
-{- | infer a let-bound value, solve its constraints, and generalize it;
+{- | a parameter's name and type: a new type variable,
+which a constraint gives its annotation (if any), so that type errors can point at the annotation
+-}
+inferParam :: Binding -> Infer (Name, TypeMaybe)
+inferParam bind@(Bind n mt) = do
+    t <- fresh
+    traverse_ (typeToMaybe >=> constrain (OParam bind) t) mt
+    return (n, t)
+
+{- | infer a let-bound value (the expression, and how to infer it), solve its constraints, and generalize it;
 returns the bound name, its polytype, and the substitution to apply to the context
 -}
-inferDefinition :: Binding -> Infer TypeMaybe -> Infer (Name, Polytype, Subst)
-inferDefinition bind inferVal = do
+inferDefinition :: Binding -> Expr -> Infer TypeMaybe -> Infer (Name, Polytype, Subst)
+inferDefinition bind val inferVal = do
     (vid, vidt) <- inferBinding bind
-    -- the annotation must be solved with val's constraints, before generalizing
+    -- the annotation must be solved with val's constraints before generalizing
     (valt, cs) <- listen $ do
         t <- inferVal
-        constrain vidt t
+        constrain (ODefinition bind val) vidt t
         return t
     s <- either throwError return $ runSolve cs
     ctx <- asks (applySubst s)
@@ -126,21 +136,21 @@ inside its own body the function is monomorphic, it is only generalized afterwar
 a function with no parameters is a value, so it cannot refer to itself
 -}
 inferRecFun :: Name -> [Binding] -> Maybe Type -> Expr -> Infer TypeMaybe
-inferRecFun _ [] rett body = inferFun [] rett body
+inferRecFun name [] rett body = inferFun name [] rett body
 inferRecFun name params rett body = do
     self <- fresh
     -- infer the function body, and allow it to see its own (outer) type, self
-    t <- local (M.insert name (ForAll S.empty self)) (inferFun params rett body)
-    constrain self t
+    t <- local (M.insert name (ForAll S.empty self)) (inferFun name params rett body)
+    constrain (ORecursive name body) self t
     return t
 
 -- | infer a top-level function: params -> ... -> body, with an optional return type
-inferFun :: [Binding] -> Maybe Type -> Expr -> Infer TypeMaybe
-inferFun params rett body = do
-    ps <- traverse inferBinding params
+inferFun :: Name -> [Binding] -> Maybe Type -> Expr -> Infer TypeMaybe
+inferFun name params rett body = do
+    ps <- traverse inferParam params
     let mono = M.fromList [(n, ForAll S.empty t) | (n, t) <- ps]
     bodyt <- local (M.union mono) (infer body)
-    traverse_ (typeToMaybe >=> constrain bodyt) rett
+    (traverse_ (\r -> (typeToMaybe >=> constrain (OAnnot name r body) bodyt) r) rett)
     return $ foldr (tfun . snd) bodyt ps
 
 inferOp :: Operator -> Infer TypeMaybe
@@ -171,11 +181,12 @@ inferOp = \case
         a <- fresh
         return $ tfun a $ tfun a bool
 
-inferList :: [Expr] -> Infer TypeMaybe
-inferList l = do
+-- | infer a list, which is the given expression (located, if it was parsed)
+inferList :: Expr -> [Expr] -> Infer TypeMaybe
+inferList list l = do
     lt <- fresh
     ets <- traverse infer l
-    traverse_ (constrain lt) ets
+    traverse_ (\(e, et) -> constrain (OList list e) lt et) (zip l ets)
     return $ tlist lt
 
 -- | infer the type of an expression
@@ -185,50 +196,58 @@ infer = \case
         LInt _ -> CInt
         LBool _ -> CBool
         LChar _ -> CChar
-    EVar name -> do
-        ctx <- ask
-        case M.lookup name ctx of
-            Just t -> instantiate t
-            Nothing -> throwError $ "Undefined variable " ++ name
+    EVar name -> inferVar Nothing name
+    -- a variable keeps its location, in case it is undefined
+    ELoc s (EVar name) -> inferVar (Just s) name
     EIf cond tCase fCase -> do
         condT <- infer cond
         tCaseT <- infer tCase
         fCaseT <- infer fCase
 
-        constrain condT $ TLit CBool
-        constrain tCaseT fCaseT
+        constrain (OIfCond cond) condT $ TLit CBool
+        constrain (OIfBranches tCase fCase) tCaseT fCaseT
         return tCaseT
     EAbs bind body -> do
-        (param, paramt) <- inferBinding bind
+        (param, paramt) <- inferParam bind
         let paramt' = ForAll S.empty paramt
         bodyt <- local (M.insert param paramt') (infer body)
         return $ tfun paramt bodyt
     ELet bind val body -> do
-        (vid, valtg, s) <- inferDefinition bind (infer val)
+        (vid, valtg, s) <- inferDefinition bind val (infer val)
         local (M.insert vid valtg . applySubst s) (infer body)
     EApp fun arg -> do
         funt <- infer fun
         argt <- infer arg
         rett <- fresh
-        constrain funt $ tfun argt rett
+        constrain (OApp fun arg) funt $ tfun argt rett
         return rett
     EOp op a b -> do
         opt <- inferOp op
         at <- infer a
         bt <- infer b
         rett <- fresh
-        constrain opt $ tfun at $ tfun bt rett
+        constrain (OOp op a b) opt $ tfun at $ tfun bt rett
         return rett
-    EList l -> inferList l
+    EList l -> inferList (EList l) l
+    -- a list keeps its location, for its constraints' origins
+    e@(ELoc _ (EList l)) -> inferList e l
+    ELoc _ e -> infer e
+
+-- | the type of a variable in the context, which is at the span (if known)
+inferVar :: Maybe Span -> Name -> Infer TypeMaybe
+inferVar s name =
+    asks (M.lookup name) >>= \case
+        Just t -> instantiate t
+        Nothing -> throwError $ Undefined name s
 
 -- | generate the constraints of an expression, starting from the given context (eg. the builtins)
-runInfer :: Context -> Expr -> Either String (TypeMaybe, FreeVarCount, [Constraint])
+runInfer :: Context -> Expr -> Either TypeError (TypeMaybe, FreeVarCount, [Constraint])
 runInfer ctx i = do
     (t, st, cs) <- runIdentity $ runExceptT $ runRWST (infer i) ctx initInfer
     return (t, freeVarCount st, cs)
 
 -- | infer the constraints of an expression, solve them, and return its type
-typeOf :: Context -> Expr -> Either String TypeMaybe
+typeOf :: Context -> Expr -> Either TypeError TypeMaybe
 typeOf ctx e = do
     (t, _, cs) <- runInfer ctx e
     s <- runSolve cs
@@ -239,28 +258,27 @@ inferProgram :: [TopExpr] -> Infer ([TypeMaybe], Context)
 inferProgram [] = (,) [] <$> ask
 inferProgram (top : rest) =
     clearHoles >> case top of
-        TELet bind val -> define bind (infer val)
-        TEFun (Bind name rett) params body -> define (Bind name Nothing) (inferRecFun name params rett body)
+        TELet bind val -> define bind val (infer val)
+        TEFun (Bind name rett) params body -> define (Bind name Nothing) body (inferRecFun name params rett body)
         TEExpr e -> do
             (t, cs) <- listen (infer e)
             s <- either throwError return $ runSolve cs
             (\(ts, ctx) -> (applySubst s t : ts, ctx)) <$> inferProgram rest
   where
-    define bind val = do
-        (name, t, s) <- inferDefinition bind val
+    define bind val inferVal = do
+        (name, t, s) <- inferDefinition bind val inferVal
         local (M.insert name t . applySubst s) (inferProgram rest)
     -- named holes are scoped to a single top-level definition
     clearHoles = modify (\st -> st{holes = M.empty})
 
--- | the type of each top-level expression in a program, in order
-typeOfProgram :: Context -> [TopExpr] -> Either String [TypeMaybe]
+typeOfProgram :: Context -> [TopExpr] -> Either TypeError [TypeMaybe]
 typeOfProgram ctx prog = fst <$> checkProgram ctx prog
 
 -- | the context after all of a program's definitions, eg. to check another program in
-programContext :: Context -> [TopExpr] -> Either String Context
+programContext :: Context -> [TopExpr] -> Either TypeError Context
 programContext ctx prog = snd <$> checkProgram ctx prog
 
-checkProgram :: Context -> [TopExpr] -> Either String ([TypeMaybe], Context)
+checkProgram :: Context -> [TopExpr] -> Either TypeError ([TypeMaybe], Context)
 checkProgram ctx prog = do
     (r, _, _) <- runIdentity $ runExceptT $ runRWST (inferProgram prog) ctx initInfer
     return r
